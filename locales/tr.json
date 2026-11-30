@@ -2,6 +2,12 @@
  "schema": 1,
  "language": "tr",
  "strings": {
+  "Per-app volume on the taskbar": "Görev çubuğunda uygulama ses düzeyi",
+  "Scroll over an app icon to change its volume by 10%. Ctrl+click to mute or unmute. Middle-click still opens a new instance.": "Uygulama simgesi üzerinde kaydırarak ses düzeyini %10 değiştirin. Ctrl+tıklama ile sesi kapatın veya açın. Orta tıklama yeni bir örnek açmaya devam eder.",
+  "No audio session": "Ses oturumu yok",
+  "Audio control unavailable": "Ses denetimi kullanılamıyor",
+  "Muted: %d%%": "Sessiz: %d%%",
+  "Volume: %d%%": "Ses düzeyi: %d%%",
   "Atrium.Settings.exe was not found. Make sure the Settings folder in the installation directory is complete.": "Atrium.Settings.exe bulunamadı. Kurulum dizinindeki Settings klasörünün eksiksiz olduğundan emin olun.",
   "Appearance Settings…": "Görünüm Ayarları…",
   "Show Desktop": "Masaüstünü Göster",

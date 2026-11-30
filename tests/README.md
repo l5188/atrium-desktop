@@ -37,3 +37,19 @@ pwsh ./tools/check-localization.ps1
 `pwsh ./tools/tests/check-localization.tests.ps1` 在隔离的临时项目中验证多组复数词条、各语言占位符、真正的重复属性和损坏资源。
 
 原生 `localization` CTest 覆盖指针有效期、并发切换语言、格式化和同一组测试资源。上述检查也会在 CI 中运行。
+
+## Taskbar per-app volume
+
+`taskbarAppVolume` defaults to false. Enable **Taskbar > Show on the bar > Per-app volume on the taskbar** to scroll an app's volume by 10 percentage points per notch, or Ctrl+left-click to toggle mute. Middle-click and Shift+left-click still launch a new instance. Feedback uses the existing taskbar label and disappears after 1.5 seconds or when the pointer leaves.
+
+`ctest --test-dir native/build/win-x64 -R taskbar_audio --output-on-failure` checks full-path/AUMID matching and partial wheel deltas. Run `native/build/win-x64/tests/taskbar_audio_probe.exe` separately for real Core Audio integration: it creates two silent sessions belonging to the probe, verifies volume/mute readback, clamping, request ordering, and unchanged endpoint master volume. Exit 77 means no default playback device (SKIP). It does not play sound or select another application's sessions.
+
+Desktop checks before submitting the PR:
+
+- Enable, save, reload and disable the setting; check normal click, Shift+click, middle-click and window-picker behavior.
+- Scroll and Ctrl+click a playing desktop app and a browser with multiple audio streams; compare with Windows Volume Mixer. Check both muted and zero-volume sessions.
+- Check an app routed to a non-default output, a pinned app closed to the tray, an app with no session, and a packaged app.
+- Move away or change apps while scrolling; verify no delayed tooltip appears over another icon. Check preview dismissal, drag reordering and rapid direction changes.
+- Check top/left/right taskbar placement, DPI scaling and multiple monitors. Scrolling the system status area must still control master volume.
+
+Only sessions with an exact executable path or packaged AUMID supplied by the task model are selected. A separate helper executable with a different AUMID is not inferred from its filename. Browser web apps that share their browser's identity, cross-process sessions without a single owner, and exclusive-mode/ASIO audio are not independently controlled. No raw touchpad interception is installed; touchpads use Windows wheel messages.

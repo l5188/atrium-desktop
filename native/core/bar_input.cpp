@@ -82,6 +82,7 @@ void Bar::HandleMouseMove(HWND h, WPARAM w, POINT pt)
     const bool crossed = (scene_.pointerY < scene_.bar.top) != (float(pt.y) < scene_.bar.top);
     if (hover != scene_.hoverKey || (magnify && (scene_.pointerX != float(pt.x) || crossed))) {
         if (hover != scene_.hoverKey) {
+            appVolumeWheel_.Reset();
             scene_.hoverKey = hover;
             // With a preview up, the next app's windows follow the pointer without the tooltip's delay.
             const bool quick = previewShown_ || (previewOpen && previewOpen());
@@ -100,6 +101,7 @@ void Bar::HandleMouseMove(HWND h, WPARAM w, POINT pt)
 bool Bar::HandleInputTimer(HWND h, WPARAM w)
 {
     switch (w) {
+    case kAudioFeedbackTimer: HideTooltip(); return true;
     case kDisplayTimer: WatchDisplays(); return true;
     case kCoverTimer:
         KillTimer(h, kCoverTimer);
@@ -158,6 +160,8 @@ void Bar::HandleButtonUp(UINT m, WPARAM w, POINT pt)
     Publish();
     if (!same)
         return;
+    if (m == WM_LBUTTONUP && (w & MK_CONTROL) && !(w & MK_SHIFT) && HandleAppAudio(key, 0, true))
+        return;
     // Shift+click starts a new instance, as on the Windows taskbar.
     const bool launch = m == WM_MBUTTONUP || (w & MK_SHIFT);
     if (IsEntry(key)) {
@@ -195,10 +199,23 @@ void Bar::HandleMouseWheel(HWND h, WPARAM w, LPARAM l)
     onInteract();
     POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     ScreenToClient(h, &p);
-    const int notches = GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
-    const std::wstring over = notches ? HitTest(LayoutPoint(p)) : std::wstring();
-    if (over == kStatusKey && onStatusWheel)
-        onStatusWheel(notches);
+    const std::wstring over = HitTest(LayoutPoint(p));
+    if (dragging_ || !pressed_.empty()) {
+        appVolumeWheel_.Reset();
+        return;
+    }
+    if (over == kStatusKey) {
+        appVolumeWheel_.Reset();
+        const int notches = GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
+        if (notches && onStatusWheel)
+            onStatusWheel(notches);
+    } else if (settings_.taskbarAppVolume && !IsEntry(over)) {
+        const int notches = appVolumeWheel_.Add(over, GET_WHEEL_DELTA_WPARAM(w));
+        if (notches)
+            HandleAppAudio(over, notches * 10, false);
+    } else {
+        appVolumeWheel_.Reset();
+    }
 }
 
 void Bar::HandleRightButtonUp(HWND h, POINT pt)
@@ -230,6 +247,7 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     switch (m) {
+    case WM_BAR_AUDIO: ReceiveAppAudio(); return 0;
     case WM_BAR_LAYOUT: {
         layoutPending_ = false;
         const HMONITOR beforeMon = hmonitor_;
@@ -252,6 +270,7 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
             return 0;
         break;
     case WM_MOUSELEAVE:
+        appVolumeWheel_.Reset();
         tracking_ = false;
         HideTooltip();
         if (!dragging_) {
@@ -504,7 +523,8 @@ bool Bar::ShowPreviewFor(const std::wstring& key)
 void Bar::ShowTooltip()
 {
     const std::wstring& key = scene_.hoverKey;
-    if (ShowPreviewFor(key))
+    const bool audio = settings_.taskbarAppVolume && key == audioFeedbackKey_ && !audioFeedbackText_.empty();
+    if (!audio && ShowPreviewFor(key))
         return; // an app with windows: their preview stands in for the tooltip
     auto hit = std::ranges::find_if(hits_, [&](const Hit& h) { return h.key == key; });
     const int rise = scene_.magnify > 1.001f ? rise_ : 0;
@@ -515,7 +535,7 @@ void Bar::ShowTooltip()
         if (onPreviewClose)
             onPreviewClose();
     }
-    std::wstring text = TooltipText(key);
+    std::wstring text = audio ? audioFeedbackText_ : TooltipText(key);
     if (hit == hits_.end() || text.empty()) {
         tooltip_->Hide(false);
         return;
@@ -579,6 +599,10 @@ void Bar::ShowTooltip()
 
 void Bar::HideTooltip()
 {
+    audioFeedbackKey_.clear();
+    audioFeedbackText_.clear();
+    audioRequest_ = 0;
+    KillTimer(input_, kAudioFeedbackTimer);
     KillTimer(input_, kTooltipTimer);
     if (previewShown_) {
         previewShown_ = false;

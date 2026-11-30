@@ -251,6 +251,17 @@ std::vector<AppProcessIdentity> TaskModel::Impl::TerminationTargets(const std::w
     return {{found->second.source.exePath, found->second.source.aumid}};
 }
 
+std::vector<AppProcessIdentity> TaskModel::AudioTargets(const std::wstring& key) const
+{
+    const auto found = impl_->meta.find(key);
+    if (found == impl_->meta.end() || found->second.webApp)
+        return {};
+    auto targets = impl_->TerminationTargets(key);
+    // The same shared-host exclusion applies to audio: never select all of Explorer's sessions.
+    std::erase_if(targets, [](const AppProcessIdentity& target) { return !CanTerminateApp(target); });
+    return targets;
+}
+
 std::wstring TaskModel::Impl::PinTarget(const std::wstring& key) const
 {
     auto m = meta.find(key);

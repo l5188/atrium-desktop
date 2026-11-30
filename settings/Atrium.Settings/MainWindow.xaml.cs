@@ -377,6 +377,7 @@ public sealed partial class MainWindow : Window, IDisposable
         UpdateRiseNearDependent();
         RunningSwitch.IsOn = CurrentSettings.ShowRunning;
         ClickWindowPickerSwitch.IsOn = CurrentSettings.ClickWindowPicker;
+        TaskbarAppVolumeSwitch.IsOn = CurrentSettings.TaskbarAppVolume;
         GenieSwitch.IsOn = CurrentSettings.GenieMinimize;
         GenieSpeedRow.Visibility = CurrentSettings.GenieMinimize ? Visibility.Visible : Visibility.Collapsed;
         (CurrentSettings.GenieSpeed switch
@@ -548,6 +549,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnRiseNearToggled(object s, RoutedEventArgs e) => Set(x => x.RiseNear = RiseNearSwitch.IsOn);
     private void OnMagnifyNearToggled(object s, RoutedEventArgs e) => Set(x => x.MagnifyNear = MagnifyNearSwitch.IsOn);
     private void OnRunningToggled(object s, RoutedEventArgs e) => Set(x => x.ShowRunning = RunningSwitch.IsOn);
+    private void OnTaskbarAppVolumeToggled(object s, RoutedEventArgs e) => Set(x => x.TaskbarAppVolume = TaskbarAppVolumeSwitch.IsOn);
     private void OnClickWindowPickerToggled(object s, RoutedEventArgs e) => Set(x => x.ClickWindowPicker = ClickWindowPickerSwitch.IsOn);
     private void OnGenieToggled(object s, RoutedEventArgs e) => Set(x =>
     {

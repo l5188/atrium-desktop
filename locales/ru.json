@@ -2,6 +2,12 @@
  "schema": 1,
  "language": "ru",
  "strings": {
+  "Per-app volume on the taskbar": "Громкость приложений на панели задач",
+  "Scroll over an app icon to change its volume by 10%. Ctrl+click to mute or unmute. Middle-click still opens a new instance.": "Прокрутка над значком приложения меняет громкость на 10%. Ctrl+щелчок включает или выключает звук. Средняя кнопка по-прежнему открывает новый экземпляр.",
+  "No audio session": "Нет аудиосеанса",
+  "Audio control unavailable": "Управление звуком недоступно",
+  "Muted: %d%%": "Звук выключен: %d%%",
+  "Volume: %d%%": "Громкость: %d%%",
   "Atrium.Settings.exe was not found. Make sure the Settings folder in the installation directory is complete.": "Atrium.Settings.exe не найден. Убедитесь, что папка Settings в каталоге установки полная.",
   "Appearance Settings…": "Настройки оформления…",
   "Show Desktop": "Показать рабочий стол",

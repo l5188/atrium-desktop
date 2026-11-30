@@ -24,6 +24,8 @@
 #include "settings.h"
 #include "shell/task_model.h"
 #include "shell/displays.h"
+#include "shell/taskbar_audio.h"
+#include "taskbar_volume_gesture.h"
 
 #include <windows.h>
 #include <dwrite_3.h>
@@ -130,6 +132,7 @@ public:
     std::function<IconImage(const std::wstring& key, int px)> iconProvider;
     std::function<void(const std::wstring& key)> onActivate;  // left click on an app
     std::function<void(const std::wstring& key)> onLaunch;    // middle click on an app
+    std::function<std::vector<AppProcessIdentity>(const std::wstring&)> audioTargets;
     std::function<void(const std::wstring& key, POINT)> onItemMenu; // right click on an app
     std::function<void(POINT)> onContextMenu;                 // right click elsewhere on the bar
     std::function<void()> onClockClick;
@@ -175,6 +178,8 @@ public:
     std::function<void()> onDropLayoutChanged = [] {}; // drop target rect, visibility, or tuck changed
 
 private:
+    static constexpr UINT WM_BAR_AUDIO = WM_APP + 0x72;
+    static constexpr UINT_PTR kAudioFeedbackTimer = 9;
     static constexpr UINT WM_BAR_LAYOUT = WM_APP + 0x71; // defer DPI relayout until SetWindowPos returns
     static constexpr UINT_PTR kTooltipTimer = 1, kFileHoverTimer = 2, kGuardTimer = 3, kSlideTimer = 4, kPointerTimer = 5, kDisplayTimer = 6, kCoverTimer = 7,
                               kNearTimer = 8;
@@ -220,6 +225,9 @@ private:
     void HandleButtonUp(UINT m, WPARAM w, POINT pt);
     void HandleCaptureChanged(HWND h, LPARAM l);
     void HandleMouseWheel(HWND h, WPARAM w, LPARAM l);
+    bool HandleAppAudio(const std::wstring& key, int delta, bool toggleMute);
+    void ReceiveAppAudio();
+    void StopAppAudio();
     void HandleRightButtonUp(HWND h, POINT pt);
     void ReadDisplays();
     struct RelayoutTarget;
@@ -242,6 +250,10 @@ private:
     void UpdateTooltips();   // refreshes the text of a visible tooltip
     void HideTooltip();
     void ShowTooltip();      // above the hovered item, after a short delay
+    std::unique_ptr<TaskbarAudio> appAudio_;
+    TaskbarVolumeWheel appVolumeWheel_;
+    std::wstring audioFeedbackKey_, audioFeedbackText_;
+    unsigned long long audioRequest_ = 0;
     bool ClickShowsWindowPicker(const std::wstring& key) const; // several windows: its click presents them
     bool ShowPreviewFor(const std::wstring& key); // the app's windows above its icon; false when it has none
     std::wstring TooltipText(const std::wstring& key) const;

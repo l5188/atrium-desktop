@@ -173,6 +173,7 @@ Bar::~Bar()
 
 void Bar::DetachInput()
 {
+    StopAppAudio();
     for (HWINEVENTHOOK& h : hooks_) {
         if (h) {
             UnhookWinEvent(h);
@@ -315,6 +316,10 @@ void Bar::ReadDisplays()
 void Bar::Apply(const Settings& s)
 {
     const bool changed = settings_.dockDisplayMode != s.dockDisplayMode || settings_.dockDisplay != s.dockDisplay;
+    if (settings_.taskbarAppVolume != s.taskbarAppVolume) {
+        appVolumeWheel_.Reset();
+        HideTooltip();
+    }
     settings_ = s;
     if (displays_.empty())
         ReadDisplays();

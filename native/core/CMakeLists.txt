@@ -31,6 +31,7 @@ add_custom_target(atrium_shaders DEPENDS ${shader_headers})
 add_library(atrium_core_lib STATIC
     app_menus.cpp
     bar.cpp
+    bar_audio.cpp
     bar_drop.cpp
     bar_entries.cpp
     bar_input.cpp
@@ -73,6 +74,7 @@ add_library(atrium_core_lib STATIC
     shell/radios.cpp
     shell/lunar.cpp
     shell/audio_devices.cpp
+    shell/taskbar_audio.cpp
     shell/audio_meter.cpp
     shell/media_app.cpp
     shell/media_players.cpp

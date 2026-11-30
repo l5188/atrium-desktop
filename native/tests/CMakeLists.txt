@@ -1,4 +1,12 @@
 add_executable(display_settings_tests display_settings.cpp)
+add_executable(taskbar_audio_tests taskbar_audio.cpp)
+target_link_libraries(taskbar_audio_tests PRIVATE atrium_core_lib)
+add_test(NAME taskbar_audio COMMAND taskbar_audio_tests)
+
+# Opt-in real Core Audio probe; creates only silent sessions owned by the probe.
+add_executable(taskbar_audio_probe taskbar_audio_probe.cpp)
+target_link_libraries(taskbar_audio_probe PRIVATE atrium_core_lib)
+
 target_link_libraries(display_settings_tests PRIVATE atrium_core_lib)
 add_test(NAME display_settings COMMAND display_settings_tests --development)
 

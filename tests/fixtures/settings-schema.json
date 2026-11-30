@@ -68,6 +68,7 @@
     "taskbarRightPrimaryOnly": {"type": "bool", "default": false},
     "windowsContextMenu": {"type": "bool", "default": true},
     "clickWindowPicker": {"type": "bool", "default": false},
+    "taskbarAppVolume": {"type": "bool", "default": false},
     "notifyTimeout": {"type": "number", "default": 6, "min": 3, "max": 30},
     "notifyAlways": {"type": "bool", "default": false},
     "notifyPlacement": {"type": "enum", "default": "dock", "values": ["dock", "topLeft", "topRight", "bottomLeft", "bottomRight"], "fallback": "dock"},
