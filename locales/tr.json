@@ -2,6 +2,8 @@
  "schema": 1,
  "language": "tr",
  "strings": {
+  "Registry Editor": "Kayıt Defteri Düzenleyicisi",
+  "Edit the system environment variables": "Sistem ortam değişkenlerini düzenle",
   "Atrium.Settings.exe was not found. Make sure the Settings folder in the installation directory is complete.": "Atrium.Settings.exe bulunamadı. Kurulum dizinindeki Settings klasörünün eksiksiz olduğundan emin olun.",
   "Appearance Settings…": "Görünüm Ayarları…",
   "Show Desktop": "Masaüstünü Göster",

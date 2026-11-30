@@ -31,6 +31,8 @@ struct CatalogApp {
     bool system = false;   // Windows' own tools/drivers, placed in the System apps folder
     bool microsoft = false; // built-in Microsoft user apps, placed in the Microsoft apps folder
     std::wstring workDir;  // shortcut working directory ("Start in"), may be empty
+    std::vector<std::wstring> searchAliases; // alternate names for system tools/settings
+    bool searchOnly = false; // searchable/pinnable, omitted from the ordinary All apps/Launchpad list
 };
 
 // A folder of the Windows start menu's All apps list (a folder of shortcuts under Start Menu\Programs,
@@ -54,6 +56,7 @@ public:
     void Refresh(bool forceLayout = false); // enumerate again (asynchronous)
     bool Loaded() const;
     std::vector<CatalogApp> Apps() const; // sorted by name (user locale)
+    std::vector<CatalogApp> StartApps() const; // apps plus the worker's Windows settings/tool index
     // Pinned to the Windows start menu (not the taskbar: those are the bar's pins).
     std::vector<CatalogApp> StartPins() const;
     // Windows 10 start menu groups/folders (empty on Windows 11).
@@ -107,6 +110,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<CatalogApp> apps_, startPins_;
+    std::vector<CatalogApp> startApps_;
     std::vector<CatalogFolder> startPinGroups_, startFolders_;
     // Worker only: the exported layout and the layout file's time it is from.
     std::vector<std::pair<std::wstring, std::wstring>> layout_; // key (packagedAppId | desktopAppLink), value

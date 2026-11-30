@@ -38,7 +38,7 @@ std::vector<RowT> BuildStartMenuAllAppsRows(const std::vector<TileT>& tiles, con
     for (const CatalogApp& a : apps) {
         if (isHidden(a.id))
             hidden.push_back(a);
-        else
+        else if (!a.searchOnly)
             entries.push_back({IndexLetter(a.name), {0, -1, a}});
     }
     auto nameOf = [&](const Entry& e) -> const std::wstring& { return e.row.folder >= 0 ? tiles[size_t(e.row.folder)].name : e.row.app.name; };

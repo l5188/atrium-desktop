@@ -174,7 +174,9 @@ void StartMenu::Open(RECT bar, RECT logo, HWND previous)
     drag_ = {};
     sizing_ = false;
     tilePos_.clear();
-    apps_ = catalog_.Apps();
+    // Use the same cached catalog as Refresh(), so pinned system entries are
+    // present on the first frame instead of waiting for another enumeration.
+    apps_ = catalog_.StartApps();
     pins_ = catalog_.StartPins();
     pinGroups_ = catalog_.StartPinGroups();
     stale_ = false;
@@ -253,12 +255,14 @@ void StartMenu::Refresh(bool listChanged)
     // Icons arrive one by one and the apps' windows change all the time: the
     // tiles are rebuilt only when the apps themselves changed.
     if (listChanged) {
-        auto apps = catalog_.Apps();
+        auto apps = catalog_.StartApps();
         auto pins = catalog_.StartPins();
         auto pinGroups = catalog_.StartPinGroups();
         auto same = [](const std::vector<CatalogApp>& a, const std::vector<CatalogApp>& b) {
-            return a.size() == b.size() &&
-                   std::equal(a.begin(), a.end(), b.begin(), [](const CatalogApp& x, const CatalogApp& y) { return x.id == y.id && x.name == y.name; });
+            return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const CatalogApp& x, const CatalogApp& y) {
+                       return x.id == y.id && x.name == y.name && x.target == y.target && x.args == y.args && x.aumid == y.aumid && x.workDir == y.workDir &&
+                              x.searchOnly == y.searchOnly && x.searchAliases == y.searchAliases;
+                   });
         };
         if (!same(apps, apps_) || !same(pins, pins_) || pinGroups.size() != pinGroups_.size() ||
             !std::equal(pinGroups.begin(), pinGroups.end(), pinGroups_.begin(),

@@ -49,7 +49,8 @@ void AppendAppContextEntries(std::vector<MenuEntry>& entries, const CatalogApp& 
         entries.push_back({Tr(L"Open File Location"), kLocation});
     }
     entries.push_back({});
-    entries.push_back({Tr(L"Pin to taskbar"), kPinBar});
+    if (!app.searchOnly || !AppCatalog::FileLocation(app).empty())
+        entries.push_back({Tr(L"Pin to taskbar"), kPinBar});
     if (!onStart) {
         entries.push_back({Tr(L"Pin to Start"), kPinStart});
     } else {

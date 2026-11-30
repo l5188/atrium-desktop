@@ -61,6 +61,10 @@ add_library(atrium_core_lib STATIC
     shell/task_model_windows.cpp
     shell/app_processes.cpp
     shell/app_catalog.cpp
+    shell/system_search.cpp
+    shell/system_search_scope.cpp
+    shell/system_settings.cpp
+    shell/system_settings_index.cpp
     shell/app_catalog_stamp.cpp
     shell/start_pins.cpp
     shell/start_layout.cpp
@@ -179,7 +183,7 @@ if(ATRIUM_DEVELOPMENT)
 endif()
 target_link_libraries(atrium_core_lib PUBLIC
     windowsapp d3d11 dxgi dxguid dcomp d2d1 dwrite shcore user32 gdi32 shell32 ole32
-    dwmapi version propsys shlwapi oleaut32 uuid imm32 powrprof wlanapi windowscodecs winhttp setupapi taskschd
+    dwmapi version propsys shlwapi xmllite oleaut32 uuid imm32 powrprof wlanapi windowscodecs winhttp setupapi taskschd
     iphlpapi advapi32 comctl32 icu wbemuuid secur32 winsqlite3)
 
 add_executable(atrium_core WIN32 main.cpp app_launch.cpp app_runtime.cpp app_bars.cpp app_handlers.cpp core.rc core.manifest)

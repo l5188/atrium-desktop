@@ -2,6 +2,8 @@
  "schema": 1,
  "language": "ru",
  "strings": {
+  "Registry Editor": "Редактор реестра",
+  "Edit the system environment variables": "Изменение системных переменных среды",
   "Atrium.Settings.exe was not found. Make sure the Settings folder in the installation directory is complete.": "Atrium.Settings.exe не найден. Убедитесь, что папка Settings в каталоге установки полная.",
   "Appearance Settings…": "Настройки оформления…",
   "Show Desktop": "Показать рабочий стол",

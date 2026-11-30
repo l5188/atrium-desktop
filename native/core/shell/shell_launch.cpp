@@ -123,13 +123,18 @@ LaunchResult ExecuteDirect(const LaunchRequest& request, bool forceRunAs)
     std::wstring effectiveTarget = request.target;
     if (request.kind == LaunchTargetKind::AppUserModelId && !StartsWithCaseInsensitive(request.target, L"shell:")) {
         const bool defaultVerb = request.verb.empty() || _wcsicmp(request.verb.c_str(), L"open") == 0;
-        if (!forceRunAs && request.parameters.empty() && defaultVerb && request.target.find(L'!') != std::wstring::npos) {
+        if (!forceRunAs && defaultVerb && request.target.find(L'!') != std::wstring::npos) {
             winrt::com_ptr<IApplicationActivationManager> aam;
             DWORD pid = 0;
-            if (SUCCEEDED(CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(aam.put()))) && aam &&
-                SUCCEEDED(aam->ActivateApplication(request.target.c_str(), nullptr, AO_NONE, &pid))) {
+            HRESULT hr = CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(aam.put()));
+            if (SUCCEEDED(hr) && aam)
+                hr = aam->ActivateApplication(request.target.c_str(), request.parameters.empty() ? nullptr : request.parameters.c_str(), AO_NONE, &pid);
+            if (SUCCEEDED(hr)) {
                 return LaunchResult{LaunchOutcome::Succeeded, 0, nullptr};
             }
+            // A generic shell fallback may open the app but discard the requested Settings page.
+            if (!request.parameters.empty())
+                return LaunchResult{LaunchOutcome::Failed, DWORD(hr), nullptr};
         }
         effectiveTarget = L"shell:AppsFolder\\" + request.target;
     }

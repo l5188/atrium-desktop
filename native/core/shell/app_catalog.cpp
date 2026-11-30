@@ -5,6 +5,7 @@
 #include "shell/shell_icon.h"
 #include "shell/shell_launch.h"
 #include "shell/start_layout.h"
+#include "shell/system_search.h"
 
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -194,6 +195,12 @@ std::vector<CatalogApp> AppCatalog::Apps() const
     return apps_;
 }
 
+std::vector<CatalogApp> AppCatalog::StartApps() const
+{
+    std::lock_guard g(mutex_);
+    return startApps_;
+}
+
 std::vector<CatalogApp> AppCatalog::StartPins() const
 {
     std::lock_guard g(mutex_);
@@ -318,6 +325,8 @@ void AppCatalog::RunRefresh(bool forceLayout)
     const ULONGLONG t0 = GetTickCount64();
     std::vector<CatalogApp> apps = Enumerate();
     StampInstalledApps(apps);
+    auto startApps = apps;
+    MergeSystemSearchApps(startApps, ReadSystemSearchApps());
     Log(L"catalog: %zu apps in %llu ms", apps.size(), GetTickCount64() - t0);
 
     RefreshStartLayout(forceLayout);
@@ -333,11 +342,14 @@ void AppCatalog::RunRefresh(bool forceLayout)
     {
         std::lock_guard g(mutex_);
         apps_ = std::move(apps);
+        startApps_ = std::move(startApps);
         startPins_ = std::move(pins);
         startPinGroups_ = std::move(pinGroups);
         startFolders_ = std::move(folders);
         cache_.liveIds.clear();
         for (const auto& app : apps_)
+            cache_.liveIds.insert(app.id);
+        for (const auto& app : startApps_)
             cache_.liveIds.insert(app.id);
         for (const auto& app : startPins_)
             cache_.liveIds.insert(app.id);
@@ -357,7 +369,14 @@ void AppCatalog::RunRefresh(bool forceLayout)
 void AppCatalog::RunIconJob(const IconKey& job)
 {
     IconImage img;
-    LoadShellImage(ShellTarget(job.first), job.second, img);
+    std::wstring target = ShellTarget(job.first);
+    {
+        std::lock_guard g(mutex_);
+        const auto app = std::ranges::find_if(startApps_, [&](const CatalogApp& a) { return a.id == job.first && a.searchOnly; });
+        if (app != startApps_.end())
+            target = SystemSearchIconTarget(*app);
+    }
+    LoadShellImage(target, job.second, img);
     {
         std::lock_guard g(mutex_);
         cache_.activeJob.reset();
@@ -406,22 +425,7 @@ void AppCatalog::Worker()
 
 bool AppCatalog::Launch(const CatalogApp& app)
 {
-    const CatalogLaunchSpec spec = BuildCatalogLaunchSpec(app);
-    LaunchRequest req;
-    req.target = spec.target;
-    req.parameters = spec.parameters;
-    req.workingDirectory = spec.workingDirectory;
-    if (spec.isShortcut)
-        req.kind = LaunchTargetKind::Shortcut;
-    else if (spec.isUri)
-        req.kind = LaunchTargetKind::Uri;
-    else if (spec.isExecutable)
-        req.kind = LaunchTargetKind::Executable;
-    else
-        req.kind = LaunchTargetKind::AppUserModelId;
-    req.privilege = LaunchPrivilege::ShellDefault;
-
-    const LaunchResult result = ShellLaunch(req);
+    const LaunchResult result = ShellLaunch(CatalogLaunchRequest(app));
     if (result.outcome != LaunchOutcome::Succeeded) {
         Log(L"catalog: launch of %s failed (%lu)", app.id.c_str(), result.error);
         return false;
@@ -537,6 +541,8 @@ AppCatalog::PreparedQuery AppCatalog::PrepareQuery(const std::wstring& query)
 
 bool AppCatalog::MatchesPrepared(const CatalogApp& app, const PreparedQuery& query)
 {
+    if (!IsPrimarySystemSearchApp(app))
+        return false;
     if (query.folded.empty())
         return true;
     if (Fold(app.name).find(query.folded) != std::wstring::npos)
@@ -545,11 +551,16 @@ bool AppCatalog::MatchesPrepared(const CatalogApp& app, const PreparedQuery& que
     // usually carry it (Microsoft.WindowsCalculator_..., notepad.exe).
     if (query.asciiAlnum && NameInitials(app.name).starts_with(query.folded))
         return true;
+    for (const std::wstring& alias : app.searchAliases)
+        if (Fold(alias).find(query.folded) != std::wstring::npos || (query.asciiAlnum && NameInitials(alias).starts_with(query.folded)))
+            return true;
     auto tail = [](const std::wstring& s) {
         size_t p = s.find_last_of(L"\\/");
         return p == std::wstring::npos ? s : s.substr(p + 1);
     };
-    return query.pathMatch && (Fold(tail(app.id)).find(query.folded) != std::wstring::npos || Fold(tail(app.target)).find(query.folded) != std::wstring::npos);
+    const bool matchId = !app.searchOnly || !app.id.starts_with(L"system-setting:");
+    return query.pathMatch &&
+           ((matchId && Fold(tail(app.id)).find(query.folded) != std::wstring::npos) || Fold(tail(app.target)).find(query.folded) != std::wstring::npos);
 }
 
 bool AppCatalog::Matches(const CatalogApp& app, const std::wstring& query) { return MatchesPrepared(app, PrepareQuery(query)); }

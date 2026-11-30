@@ -200,6 +200,21 @@ add_executable(search_query_tests search_query_tests.cpp)
 target_link_libraries(search_query_tests PRIVATE atrium_core_lib)
 add_test(NAME search_query COMMAND search_query_tests)
 
+add_executable(system_search_tests system_search.cpp)
+target_link_libraries(system_search_tests PRIVATE atrium_core_lib)
+add_test(NAME system_search COMMAND system_search_tests)
+
+add_executable(system_search_identity_tests system_search_identity.cpp)
+target_link_libraries(system_search_identity_tests PRIVATE atrium_core_lib)
+add_test(NAME system_search_identity COMMAND system_search_identity_tests)
+
+add_executable(system_settings_parser_tests system_settings_parser.cpp)
+target_link_libraries(system_settings_parser_tests PRIVATE atrium_core_lib)
+add_test(NAME system_settings_parser COMMAND system_settings_parser_tests)
+
+add_executable(system_search_probe system_search_probe.cpp)
+target_link_libraries(system_search_probe PRIVATE atrium_core_lib)
+
 add_executable(panel_capture_crop_tests panel_capture_crop.cpp)
 target_link_libraries(panel_capture_crop_tests PRIVATE atrium_core_lib)
 add_test(NAME panel_capture_crop COMMAND panel_capture_crop_tests)

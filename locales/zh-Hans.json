@@ -2,6 +2,8 @@
  "schema": 1,
  "language": "zh-Hans",
  "strings": {
+  "Registry Editor": "注册表编辑器",
+  "Edit the system environment variables": "编辑系统环境变量",
   "Atrium.Settings.exe was not found. Make sure the Settings folder in the installation directory is complete.": "没有找到 Atrium.Settings.exe。请确认安装目录中的 Settings 文件夹完整。",
   "Appearance Settings…": "外观设置…",
   "Show Desktop": "显示桌面",

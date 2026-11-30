@@ -560,7 +560,7 @@ void StartMenu::EndDrag(bool commit)
         ReleaseCapture();
     if (stale_) {
         stale_ = false;
-        apps_ = catalog_.Apps();
+        apps_ = catalog_.StartApps();
         pins_ = catalog_.StartPins();
         pinGroups_ = catalog_.StartPinGroups();
         Rebuild();

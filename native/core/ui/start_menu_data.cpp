@@ -3,6 +3,7 @@
 
 #include "localization.h"
 #include "log.h"
+#include "shell/system_search.h"
 #include "ui/start_menu_metrics.h"
 #include "ui/start_menu_sort.h"
 
@@ -187,13 +188,15 @@ std::vector<StartMenu::Row> StartMenu::Results() const
             out.push_back({0, int(i), {}});
     std::vector<CatalogApp> apps;
     for (const CatalogApp& a : apps_)
-        if (!Hidden(a.id) && AppCatalog::MatchesPrepared(a, q))
+        if (AppCatalog::MatchesPrepared(a, q))
             apps.push_back(a);
+    FilterHiddenSystemSearchResults(apps, apps_, layout_.hidden);
     // Names that start with the query first, then the other matches.
     std::ranges::stable_partition(apps, [&](const CatalogApp& a) {
         return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a.name.c_str(), int(std::min(a.name.size(), query_.size())), query_.c_str(),
                                int(query_.size()), nullptr, nullptr, 0) == CSTR_EQUAL;
     });
+    DeduplicateSystemSearchResults(apps);
     for (CatalogApp& a : apps)
         out.push_back({0, -1, std::move(a)});
     return out;
