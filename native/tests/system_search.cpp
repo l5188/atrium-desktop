@@ -11,12 +11,12 @@ using namespace atrium;
 using namespace atrium::system_search_detail;
 
 namespace {
-int failures = 0;
+int g_failures = 0;
 void Check(bool ok, const char* message)
 {
     if (!ok) {
         std::cerr << "FAIL: " << message << '\n';
-        ++failures;
+        ++g_failures;
     }
 }
 
@@ -176,5 +176,5 @@ int main()
     CheckExistingLaunches();
     CheckSearchScope();
     winrt::uninit_apartment();
-    return failures ? 1 : 0;
+    return g_failures ? 1 : 0;
 }

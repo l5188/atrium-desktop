@@ -9,7 +9,7 @@ using namespace atrium;
 using namespace atrium::system_search_detail;
 
 namespace {
-int failures = 0;
+int g_failures = 0;
 
 void CheckDestination(const std::string& identity, const std::wstring& arguments, const char* message)
 {
@@ -21,7 +21,7 @@ void CheckDestination(const std::string& identity, const std::wstring& arguments
     const auto apps = ReadSettingsXml(stream.get(), {}, L"C:\\Windows");
     if (apps.size() != 1 || apps.front().aumid != kSettingsApp || apps.front().args != arguments) {
         std::cerr << "FAIL: " << message << '\n';
-        ++failures;
+        ++g_failures;
     }
 }
 
@@ -85,5 +85,5 @@ int main()
     CheckNodePaths();
     CheckLegacyPaths();
     winrt::uninit_apartment();
-    return failures ? 1 : 0;
+    return g_failures ? 1 : 0;
 }

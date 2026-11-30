@@ -74,10 +74,8 @@ bool CommonTool(const CatalogApp& app)
     if (file == L"rundll32.exe")
         return FoldCatalogText(app.args) == L"sysdm.cpl,editenvironmentvariables";
     const auto args = FoldCatalogText(app.args);
-    for (const auto* msc : {L"services.msc", L"eventvwr.msc", L"compmgmt.msc", L"taskschd.msc", L"wf.msc", L"devmgmt.msc", L"diskmgmt.msc"})
-        if (file == msc || (file == L"mmc.exe" && args.find(msc) != std::wstring::npos))
-            return true;
-    return false;
+    constexpr const wchar_t* kConsoleFiles[] = {L"services.msc", L"eventvwr.msc", L"compmgmt.msc", L"taskschd.msc", L"wf.msc", L"devmgmt.msc", L"diskmgmt.msc"};
+    return std::ranges::any_of(kConsoleFiles, [&](const wchar_t* msc) { return file == msc || (file == L"mmc.exe" && args.find(msc) != std::wstring::npos); });
 }
 
 std::wstring SearchIdentity(const CatalogApp& app)
@@ -118,14 +116,12 @@ bool IsPrimarySystemSearchApp(const CatalogApp& app)
     }
     if (app.id.starts_with(L"::{")) {
         const auto id = FoldCatalogText(app.id);
-        for (const auto* guid :
-             {L"{025a5937-a6be-4686-a844-36fe4bec8b6d}", L"{1206f5f1-0569-412c-8fec-3204630dfb70}", L"{4026492f-2f69-46b8-b9bf-5654fc07e423}",
-              L"{6c8eec18-8d75-41b2-a177-8831d59d2d50}", L"{6dfd7c5c-2451-11d3-a299-00c04f8ef6af}", L"{725be8f7-668e-4c7b-8f90-46bdb0936430}",
-              L"{74246bfc-4c96-11d0-abef-0020af6b0b7a}", L"{7b81be6a-ce2b-4676-a29e-eb907a5126c5}", L"{87d66a43-7b11-4a28-9811-c86ee395acf7}",
-              L"{8e908fc9-becc-40f6-915b-f4ca0e70d03d}", L"{a3dd4f92-658a-410f-84fd-6fbbbef2fffe}", L"{f2ddfc82-8f12-4cdd-b7dc-d4fe1425aa4d}"})
-            if (id.ends_with(guid))
-                return true;
-        return false;
+        constexpr const wchar_t* kControlPanels[] = {
+            L"{025a5937-a6be-4686-a844-36fe4bec8b6d}", L"{1206f5f1-0569-412c-8fec-3204630dfb70}", L"{4026492f-2f69-46b8-b9bf-5654fc07e423}",
+            L"{6c8eec18-8d75-41b2-a177-8831d59d2d50}", L"{6dfd7c5c-2451-11d3-a299-00c04f8ef6af}", L"{725be8f7-668e-4c7b-8f90-46bdb0936430}",
+            L"{74246bfc-4c96-11d0-abef-0020af6b0b7a}", L"{7b81be6a-ce2b-4676-a29e-eb907a5126c5}", L"{87d66a43-7b11-4a28-9811-c86ee395acf7}",
+            L"{8e908fc9-becc-40f6-915b-f4ca0e70d03d}", L"{a3dd4f92-658a-410f-84fd-6fbbbef2fffe}", L"{f2ddfc82-8f12-4cdd-b7dc-d4fe1425aa4d}"};
+        return std::ranges::any_of(kControlPanels, [&](const wchar_t* guid) { return id.ends_with(guid); });
     }
     return CommonTool(app);
 }

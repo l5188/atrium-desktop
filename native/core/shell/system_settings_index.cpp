@@ -51,8 +51,8 @@ public:
         int result = 0;
         size_t count = 0;
         while ((result = step_(statement)) == 100 /* SQLITE_ROW */ && ++count <= 100000) {
-            auto id = static_cast<const wchar_t*>(text_(statement, 0));
-            auto value = static_cast<const wchar_t*>(text_(statement, 1));
+            const auto* id = static_cast<const wchar_t*>(text_(statement, 0));
+            const auto* value = static_cast<const wchar_t*>(text_(statement, 1));
             if (id && value && wcslen(value) <= 16384)
                 row(id, value);
         }

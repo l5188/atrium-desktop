@@ -89,7 +89,7 @@ CatalogApp MakeApp(const Setting& setting, const SettingNames& names, const std:
     if (FoldCatalogText(app.args) == L"sysdm.cpl,editenvironmentvariables")
         app.searchAliases = {L"Environment variables", L"环境变量"};
     if (FoldCatalogText(app.args).find(L"diskmgmt.msc") != std::wstring::npos)
-        app.searchAliases.push_back(L"Disk management 磁盘管理");
+        app.searchAliases.emplace_back(L"Disk management 磁盘管理");
     return app;
 }
 
@@ -113,6 +113,90 @@ void SetPathField(SettingPath& path, const std::wstring& field, const std::wstri
         path.group = text;
 }
 
+struct SettingsXmlState {
+    std::vector<CatalogApp> apps;
+    std::set<std::wstring> ids;
+    Setting setting;
+    SettingPath path, directPath;
+    bool inIdentity = false, inPath = false, selectedPath = false;
+    std::wstring field, text;
+};
+
+void BeginSettingsElement(IXmlReader* reader, SettingsXmlState& state)
+{
+    const wchar_t* name = nullptr;
+    reader->GetLocalName(&name, nullptr);
+    state.field = name ? name : L"";
+    state.text.clear();
+    if (state.field == L"SearchableContent") {
+        state.setting = {};
+        state.path = state.directPath = {};
+        state.inIdentity = state.inPath = state.selectedPath = false;
+    } else if (state.field == L"SettingIdentity") {
+        state.inIdentity = !reader->IsEmptyElement();
+    } else if (state.field == L"Path" && state.inIdentity) {
+        state.path = {};
+        state.inPath = !reader->IsEmptyElement();
+    } else if (state.field == L"Node") {
+        state.field.clear();
+        if (SUCCEEDED(reader->MoveToAttributeByName(L"Type", nullptr))) {
+            const wchar_t* nodeType = nullptr;
+            reader->GetValue(&nodeType, nullptr);
+            if (nodeType && wcscmp(nodeType, L"Page") == 0)
+                state.field = L"PageID";
+            else if (nodeType && wcscmp(nodeType, L"Group") == 0)
+                state.field = L"GroupNode";
+            reader->MoveToElement();
+        }
+    }
+}
+
+bool AppendSettingsText(IXmlReader* reader, SettingsXmlState& state)
+{
+    UINT length = 0;
+    const wchar_t* value = nullptr;
+    reader->GetValue(&value, &length);
+    if (length > 32768 || state.text.size() + length > 32768)
+        return false;
+    if (value)
+        state.text.append(value, length);
+    return true;
+}
+
+bool EndSettingsElement(IXmlReader* reader, SettingsXmlState& state, const SettingNames& names, const std::wstring& windowsDirectory)
+{
+    const wchar_t* name = nullptr;
+    reader->GetLocalName(&name, nullptr);
+    SetField(state.setting, state.field, state.text);
+    if (state.inIdentity)
+        SetPathField(state.inPath ? state.path : state.directPath, state.field, state.text);
+    state.field.clear();
+    state.text.clear();
+    if (name && wcscmp(name, L"Path") == 0 && state.inPath) {
+        // A path is one destination. Later alternatives must not fill in a
+        // missing group on the selected page; nested Group nodes end at
+        // the most specific target within this path.
+        if (!state.selectedPath && !state.path.page.empty()) {
+            state.setting.page = state.path.page;
+            state.setting.group = state.path.group;
+            state.selectedPath = true;
+        }
+        state.inPath = false;
+    } else if (name && wcscmp(name, L"SettingIdentity") == 0) {
+        if (!state.selectedPath) {
+            state.setting.page = state.directPath.page;
+            state.setting.group = state.directPath.group;
+        }
+        state.inIdentity = false;
+    }
+    if (name && wcscmp(name, L"SearchableContent") == 0) {
+        auto app = MakeApp(state.setting, names, windowsDirectory);
+        if (!app.id.empty() && state.ids.insert(app.id).second)
+            state.apps.push_back(std::move(app));
+    }
+    return state.apps.size() <= 10000;
+}
+
 } // namespace
 
 std::vector<CatalogApp> ReadSettingsXml(IStream* stream, const SettingNames& names, const std::wstring& windowsDirectory)
@@ -124,83 +208,25 @@ std::vector<CatalogApp> ReadSettingsXml(IStream* stream, const SettingNames& nam
     reader->SetProperty(XmlReaderProperty_MaxElementDepth, 32);
     if (FAILED(reader->SetInput(stream)))
         return {};
-    std::vector<CatalogApp> apps;
-    std::set<std::wstring> ids;
-    Setting setting;
-    SettingPath path, directPath;
-    bool inIdentity = false, inPath = false, selectedPath = false;
-    std::wstring field, text;
+    SettingsXmlState state;
     XmlNodeType type;
     HRESULT result;
     while ((result = reader->Read(&type)) == S_OK) {
-        const wchar_t* name = nullptr;
-        if (type == XmlNodeType_Element) {
-            reader->GetLocalName(&name, nullptr);
-            field = name ? name : L"";
-            text.clear();
-            if (field == L"SearchableContent") {
-                setting = {};
-                path = directPath = {};
-                inIdentity = inPath = selectedPath = false;
-            } else if (field == L"SettingIdentity") {
-                inIdentity = !reader->IsEmptyElement();
-            } else if (field == L"Path" && inIdentity) {
-                path = {};
-                inPath = !reader->IsEmptyElement();
-            } else if (field == L"Node") {
-                field.clear();
-                if (SUCCEEDED(reader->MoveToAttributeByName(L"Type", nullptr))) {
-                    const wchar_t* nodeType = nullptr;
-                    reader->GetValue(&nodeType, nullptr);
-                    if (nodeType && wcscmp(nodeType, L"Page") == 0)
-                        field = L"PageID";
-                    else if (nodeType && wcscmp(nodeType, L"Group") == 0)
-                        field = L"GroupNode";
-                    reader->MoveToElement();
-                }
-            }
-        } else if (type == XmlNodeType_Text || type == XmlNodeType_CDATA) {
-            UINT length = 0;
-            const wchar_t* value = nullptr;
-            reader->GetValue(&value, &length);
-            if (length > 32768 || text.size() + length > 32768)
+        switch (type) {
+        case XmlNodeType_Element: BeginSettingsElement(reader.get(), state); break;
+        case XmlNodeType_Text:
+        case XmlNodeType_CDATA:
+            if (!AppendSettingsText(reader.get(), state))
                 return {};
-            if (value)
-                text.append(value, length);
-        } else if (type == XmlNodeType_EndElement) {
-            reader->GetLocalName(&name, nullptr);
-            SetField(setting, field, text);
-            if (inIdentity)
-                SetPathField(inPath ? path : directPath, field, text);
-            field.clear();
-            text.clear();
-            if (name && wcscmp(name, L"Path") == 0 && inPath) {
-                // A path is one destination. Later alternatives must not fill in a
-                // missing group on the selected page; nested Group nodes end at
-                // the most specific target within this path.
-                if (!selectedPath && !path.page.empty()) {
-                    setting.page = path.page;
-                    setting.group = path.group;
-                    selectedPath = true;
-                }
-                inPath = false;
-            } else if (name && wcscmp(name, L"SettingIdentity") == 0) {
-                if (!selectedPath) {
-                    setting.page = directPath.page;
-                    setting.group = directPath.group;
-                }
-                inIdentity = false;
-            }
-            if (name && wcscmp(name, L"SearchableContent") == 0) {
-                auto app = MakeApp(setting, names, windowsDirectory);
-                if (!app.id.empty() && ids.insert(app.id).second)
-                    apps.push_back(std::move(app));
-                if (apps.size() > 10000)
-                    return {};
-            }
+            break;
+        case XmlNodeType_EndElement:
+            if (!EndSettingsElement(reader.get(), state, names, windowsDirectory))
+                return {};
+            break;
+        default: break;
         }
     }
-    return FAILED(result) ? std::vector<CatalogApp>{} : apps;
+    return FAILED(result) ? std::vector<CatalogApp>{} : std::move(state.apps);
 }
 
 std::vector<CatalogApp> ReadWindowsSettings()
