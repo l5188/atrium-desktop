@@ -56,6 +56,8 @@ public:
     void SetStatus(const SystemStatus& status);
     // Windows reported the built-in screen's brightness (keys, quick settings).
     void BrightnessChanged(int percent);
+    // An app session changed outside this panel (for example a taskbar gesture).
+    void AudioChanged();
     // Stage Manager's state, for its switch.
     void SetStage(bool on, bool onRight);
     void SetDoNotDisturb(bool on);
@@ -69,12 +71,13 @@ public:
     std::function<bool()> quietIsOurs; // True when Windows DND is held by Atrium's hideBanners setting
 
 private:
+    friend struct ControlCenterAudioProbe;
     enum class Page { Main, Wifi, Bluetooth, Sound, Cast };
     struct Hit {
         D2D1_RECT_F rect;
         std::wstring id;
     };
-    static constexpr UINT_PTR kStatusTimer = 1, kRadioRefreshTimer = 2, kWifiAgainTimer = 3;
+    static constexpr UINT_PTR kStatusTimer = 1, kRadioRefreshTimer = 2, kWifiAgainTimer = 3, kAudioRefreshTimer = 4;
     static constexpr UINT WM_CC_MODULES = WM_APP + 0x5A; // the system's switches were read (moduleSlot_)
     static constexpr float kSliderH = 68, kHeader = 58, kFooter = 46, kSection = 30, kAppRowH = 50, kModeH = 78;
     static constexpr int kMaxRows = 6, kMaxOutputs = 4, kMaxApps = 5, kMaxDisplays = 4;
@@ -220,7 +223,7 @@ private:
     void StopTimers()
     {
         if (HWND h = surface_.Hwnd())
-            for (UINT_PTR t : {kStatusTimer, kRadioRefreshTimer, kWifiAgainTimer})
+            for (UINT_PTR t : {kStatusTimer, kRadioRefreshTimer, kWifiAgainTimer, kAudioRefreshTimer})
                 KillTimer(h, t);
     }
     float WinH(float s) const { return surface_.Rect().bottom > surface_.Rect().top ? float(surface_.Rect().bottom - surface_.Rect().top) / s : Size().height; }
@@ -340,7 +343,7 @@ private:
     std::optional<std::pair<unsigned, WifiListResult>> wifiListSlot_;
     std::optional<std::pair<WPARAM, std::wstring>> castSlot_;
     HANDLE stopEvent_ = nullptr;
-    Worker fastWorker_, slowWorker_, wifiWorker_;
+    Worker fastWorker_, slowWorker_, wifiWorker_, audioWorker_;
 };
 
 } // namespace atrium

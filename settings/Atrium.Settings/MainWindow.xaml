@@ -553,7 +553,12 @@
                                                   Flat="True" Note="After pinned apps, other running apps appear with a small dot below." />
                                 <local:ToggleTile x:Name="TaskbarAppVolumeSwitch" Title="Per-app volume on the taskbar"
                                                   SwitchName="Per-app volume on the taskbar" Toggled="OnTaskbarAppVolumeToggled" Flat="True"
-                                                  Note="Scroll over an app icon to change its volume by 10%. Ctrl+click to mute or unmute. Middle-click still opens a new instance." />
+                                                  Note="Point at an app icon and scroll up or down to adjust its volume. Ctrl+click toggles mute. A tooltip shows the volume or explains when no audio session is available." />
+                                <StackPanel x:Name="TaskbarAppVolumeOptions" Visibility="Collapsed">
+                                    <StackPanel x:Name="TaskbarAppVolumeRows" />
+                                    <TextBlock Style="{StaticResource RowNoteStyle}" TextWrapping="Wrap" Margin="0,0,0,12"
+                                               Text="Default: 2% per notch; adjustable from 1% to 20%. Changes apply to the app's audio sessions and appear in the volume mixer. System volume and other apps keep their levels. Middle-click and Shift+click still open a new instance." />
+                                </StackPanel>
                                 <local:ToggleTile x:Name="ClickWindowPickerSwitch" Title="Click opens window picker"
                                                   SwitchName="Click opens window picker" Toggled="OnClickWindowPickerToggled" Flat="True"
                                                   Note="Left-clicking a multi-window app icon opens its window previews instead of cycling through windows." />

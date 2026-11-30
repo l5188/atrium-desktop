@@ -3,7 +3,9 @@
  "language": "tr",
  "strings": {
   "Per-app volume on the taskbar": "Görev çubuğunda uygulama ses düzeyi",
-  "Scroll over an app icon to change its volume by 10%. Ctrl+click to mute or unmute. Middle-click still opens a new instance.": "Uygulama simgesi üzerinde kaydırarak ses düzeyini %10 değiştirin. Ctrl+tıklama ile sesi kapatın veya açın. Orta tıklama yeni bir örnek açmaya devam eder.",
+  "Point at an app icon and scroll up or down to adjust its volume. Ctrl+click toggles mute. A tooltip shows the volume or explains when no audio session is available.": "Ses düzeyini ayarlamak için işaretçiyi uygulama simgesinin üzerine getirin ve yukarı veya aşağı kaydırın. Ctrl+tıklama sesi kapatır veya açar. İpucu ses düzeyini ya da ses oturumu olmadığını gösterir.",
+  "Volume change per notch": "Çentik başına ses değişimi",
+  "Default: 2% per notch; adjustable from 1% to 20%. Changes apply to the app's audio sessions and appear in the volume mixer. System volume and other apps keep their levels. Middle-click and Shift+click still open a new instance.": "Varsayılan: çentik başına %2; %1 ile %20 arasında ayarlanabilir. Değişiklikler uygulamanın ses oturumlarına uygulanır ve ses düzeyi karıştırıcısına yansır. Sistem ve diğer uygulamaların ses düzeyi değişmez. Orta tıklama ve Shift+tıklama yeni bir örnek açmaya devam eder.",
   "No audio session": "Ses oturumu yok",
   "Audio control unavailable": "Ses denetimi kullanılamıyor",
   "Muted: %d%%": "Sessiz: %d%%",

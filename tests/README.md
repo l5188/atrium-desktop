@@ -40,9 +40,9 @@ pwsh ./tools/check-localization.ps1
 
 ## Taskbar per-app volume
 
-`taskbarAppVolume` defaults to false. Enable **Taskbar > Show on the bar > Per-app volume on the taskbar** to scroll an app's volume by 10 percentage points per notch, or Ctrl+left-click to toggle mute. Middle-click and Shift+left-click still launch a new instance. Feedback uses the existing taskbar label and disappears after 1.5 seconds or when the pointer leaves.
+`taskbarAppVolume` defaults to false. Enable **Taskbar > Show on the bar > Per-app volume on the taskbar** to scroll an app's volume by 2 percentage points per notch by default (`taskbarAppVolumeStep`, configurable from 1 to 20), or Ctrl+left-click to toggle mute. Middle-click and Shift+left-click still launch a new instance. Feedback uses the existing taskbar label and disappears after 1.5 seconds or when the pointer leaves.
 
-`ctest --test-dir native/build/win-x64 -R taskbar_audio --output-on-failure` checks full-path/AUMID matching and partial wheel deltas. Run `native/build/win-x64/tests/taskbar_audio_probe.exe` separately for real Core Audio integration: it creates two silent sessions belonging to the probe, verifies volume/mute readback, clamping, request ordering, and unchanged endpoint master volume. Exit 77 means no default playback device (SKIP). It does not play sound or select another application's sessions.
+`ctest --test-dir native/build/win-x64 -R taskbar_audio --output-on-failure` checks full-path/AUMID matching, partial wheel deltas, the two-point default and custom-step normalization. Run `native/build/win-x64/tests/taskbar_audio_probe.exe` separately for real Core Audio integration: it creates two silent sessions belonging to the probe and an off-screen control center, verifies two-point/custom changes, volume/mute readback, clamping, request ordering, and unchanged endpoint master volume. It deliberately blocks the panel's slow-query worker and checks that the mixer still receives taskbar volume/mute changes, polls external changes, and catches up after a slider drag. Exit 77 means no default playback device (SKIP). It does not play sound, take focus or select another application's sessions.
 
 Desktop checks before submitting the PR:
 

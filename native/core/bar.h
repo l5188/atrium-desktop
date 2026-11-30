@@ -133,6 +133,7 @@ public:
     std::function<void(const std::wstring& key)> onActivate;  // left click on an app
     std::function<void(const std::wstring& key)> onLaunch;    // middle click on an app
     std::function<std::vector<AppProcessIdentity>(const std::wstring&)> audioTargets;
+    std::function<void()> onAppAudioChanged; // refresh the mixer after a completed session write
     std::function<void(const std::wstring& key, POINT)> onItemMenu; // right click on an app
     std::function<void(POINT)> onContextMenu;                 // right click elsewhere on the bar
     std::function<void()> onClockClick;

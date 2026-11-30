@@ -49,6 +49,10 @@ void Bar::ReceiveAppAudio()
     if (!appAudio_)
         return;
     const auto result = appAudio_->TakeResult();
+    // UI feedback may be stale after leaving the icon; the completed write still
+    // invalidates the mixer's snapshot, including partially successful writes.
+    if (result && onAppAudioChanged)
+        onAppAudioChanged();
     if (!result || result->request != audioRequest_ || !settings_.taskbarAppVolume || dragging_ || !pressed_.empty())
         return;
     POINT point{};

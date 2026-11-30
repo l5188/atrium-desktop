@@ -75,6 +75,7 @@ internal sealed partial class BarSettings
             ["windowsContextMenu"] = WindowsContextMenu,
             ["clickWindowPicker"] = ClickWindowPicker,
             ["taskbarAppVolume"] = TaskbarAppVolume,
+            ["taskbarAppVolumeStep"] = TaskbarAppVolumeStep,
             ["notifyTimeout"] = NotifyTimeout,
             ["notifyAlways"] = NotifyAlways,
             ["notifyPlacement"] = NotifyPlacement,
@@ -262,6 +263,7 @@ internal sealed partial class BarSettings
         s.WindowsContextMenu = Flag("windowsContextMenu", f.WindowsContextMenu);
         s.ClickWindowPicker = Flag("clickWindowPicker", f.ClickWindowPicker);
         s.TaskbarAppVolume = Flag("taskbarAppVolume", f.TaskbarAppVolume);
+        s.TaskbarAppVolumeStep = Math.Round(Math.Clamp(Num("taskbarAppVolumeStep", f.TaskbarAppVolumeStep), 1, 20), MidpointRounding.AwayFromZero);
         string placement = Str("notifyPlacement", f.NotifyPlacement);
         s.NotifyPlacement = NotifyCorners.Contains(placement) ? placement : "dock";
         string textColor = Str("textColor", f.TextColor);

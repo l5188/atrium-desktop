@@ -212,7 +212,7 @@ void Bar::HandleMouseWheel(HWND h, WPARAM w, LPARAM l)
     } else if (settings_.taskbarAppVolume && !IsEntry(over)) {
         const int notches = appVolumeWheel_.Add(over, GET_WHEEL_DELTA_WPARAM(w));
         if (notches)
-            HandleAppAudio(over, notches * 10, false);
+            HandleAppAudio(over, notches * static_cast<int>(settings_.taskbarAppVolumeStep), false);
     } else {
         appVolumeWheel_.Reset();
     }

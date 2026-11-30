@@ -316,7 +316,7 @@ void Bar::ReadDisplays()
 void Bar::Apply(const Settings& s)
 {
     const bool changed = settings_.dockDisplayMode != s.dockDisplayMode || settings_.dockDisplay != s.dockDisplay;
-    if (settings_.taskbarAppVolume != s.taskbarAppVolume) {
+    if (settings_.taskbarAppVolume != s.taskbarAppVolume || settings_.taskbarAppVolumeStep != s.taskbarAppVolumeStep) {
         appVolumeWheel_.Reset();
         HideTooltip();
     }

@@ -80,6 +80,15 @@ Require(!new BarSettings().BarDodge && dodgeOn.BarDodge &&
         BarSettings.FromJson(JsonNode.Parse("""{"autoHide":"__invalid__"}""")!.AsObject(), new()) is { AutoHide: "fullscreen", BarDodge: false },
     "BarDodge defaults off, survives a round trip, marks settings dirty, and migrates legacy autoHide dodge.");
 var peekOff = BarSettings.FromJson(JsonNode.Parse("""{"windowPeek":false}""")!.AsObject(), new());
+Require(new BarSettings().TaskbarAppVolumeStep == 2 && BarSettings.FromJson([], new()).TaskbarAppVolumeStep == 2,
+    "Taskbar app volume uses a two-point step for new and existing settings.");
+var appVolumeStep = BarSettings.FromJson(JsonNode.Parse("""{"taskbarAppVolumeStep":7}""")!.AsObject(), new());
+Require(appVolumeStep.TaskbarAppVolumeStep == 7 && BarSettings.FromJson(appVolumeStep.ToJson(), new()).TaskbarAppVolumeStep == 7 &&
+    !new BarSettings().SameAs(appVolumeStep), "Custom app-volume steps survive round trips and mark settings dirty.");
+Require(BarSettings.FromJson(JsonNode.Parse("""{"taskbarAppVolumeStep":2.5}""")!.AsObject(), new()).TaskbarAppVolumeStep == 3 &&
+    BarSettings.FromJson(JsonNode.Parse("""{"taskbarAppVolumeStep":0}""")!.AsObject(), new()).TaskbarAppVolumeStep == 1 &&
+    BarSettings.FromJson(JsonNode.Parse("""{"taskbarAppVolumeStep":30}""")!.AsObject(), new()).TaskbarAppVolumeStep == 20,
+    "App-volume steps round consistently and stay in the supported range.");
 Require(new BarSettings().WindowPeek && !peekOff.WindowPeek && !BarSettings.FromJson(peekOff.ToJson(), new()).WindowPeek && !new BarSettings().SameAs(peekOff),
     "Peeking at windows is on by default, and off survives a round trip and marks the settings dirty.");
 parsed = BarSettings.FromJson(JsonNode.Parse("""{"stageMinimize":true}""")!.AsObject(), new());

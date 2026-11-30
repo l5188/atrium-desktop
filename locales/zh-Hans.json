@@ -3,7 +3,9 @@
  "language": "zh-Hans",
  "strings": {
   "Per-app volume on the taskbar": "任务栏应用音量",
-  "Scroll over an app icon to change its volume by 10%. Ctrl+click to mute or unmute. Middle-click still opens a new instance.": "在应用图标上滚动，每格调节 10% 音量。Ctrl+单击静音或取消静音。中键仍打开新实例。",
+  "Point at an app icon and scroll up or down to adjust its volume. Ctrl+click toggles mute. A tooltip shows the volume or explains when no audio session is available.": "将指针停在应用图标上，向上或向下滚动即可调节该应用音量。Ctrl+单击可静音或恢复声音；提示气泡会显示当前音量，或提示没有可调节的音频会话。",
+  "Volume change per notch": "每格音量变化",
+  "Default: 2% per notch; adjustable from 1% to 20%. Changes apply to the app's audio sessions and appear in the volume mixer. System volume and other apps keep their levels. Middle-click and Shift+click still open a new instance.": "默认每格调节 2%，可自定义为 1%–20%。调节作用于该应用的音频会话，并同步到音量合成器；系统总音量和其他应用保持不变。中键及 Shift+单击仍用于打开新实例。",
   "No audio session": "没有音频会话",
   "Audio control unavailable": "音频控制不可用",
   "Muted: %d%%": "已静音：%d%%",

@@ -103,6 +103,7 @@ ControlCenter::~ControlCenter()
         resultStop_ = true;
     }
     fastWorker_.Stop();
+    audioWorker_.Stop();
     slowWorker_.Stop();
     wifiWorker_.Stop();
     if (stopEvent_)
@@ -191,6 +192,7 @@ void ControlCenter::Open(RECT anchor, RECT bar)
     ReadAudio(true); // ready for the sound's page
     Scan(false); // what the adapter already knows, ready for the Wi-Fi page
     SetTimer(surface_.Hwnd(), kStatusTimer, 1500, nullptr);
+    SetTimer(surface_.Hwnd(), kAudioRefreshTimer, 500, nullptr);
     Log(L"control: opened");
 }
 
@@ -317,6 +319,13 @@ void ControlCenter::WriteRadios()
     });
 }
 
+void ControlCenter::AudioChanged()
+{
+    ++audioGen_; // discard a read started before the taskbar write completed
+    if (surface_.Visible())
+        ReadAudio(false);
+}
+
 void ControlCenter::ReadAudio(bool icons)
 {
     audioIcons_ |= icons;
@@ -329,7 +338,8 @@ void ControlCenter::ReadAudio(bool icons)
     icons = std::exchange(audioIcons_, false);
     unsigned gen = audioGen_;
     int px = int(std::lround(26 * surface_.Scale()));
-    slowWorker_.Post(L"audio", [this, px, icons, gen] {
+    // WMI brightness/radio queries must not delay volume feedback.
+    audioWorker_.Post(L"audio", [this, px, icons, gen] {
         auto r = std::make_unique<AudioRead>();
         r->gen = gen;
         r->outputs = ListAudioOutputs();
@@ -724,13 +734,16 @@ bool ControlCenter::Message(UINT m, WPARAM w, LPARAM l, LRESULT& /*result*/)
             Close();
         return false;
     case WM_TIMER:
+        if (w == kAudioRefreshTimer) {
+            if (surface_.Visible() && page_ == Page::Sound && dragging_.empty())
+                ReadAudio(false);
+            return true;
+        }
         if (w != kStatusTimer)
             return OnAsync(m, w, l);
         if (onChanged)
             onChanged();
         ReadRadios(page_ == Page::Bluetooth);
-        if (page_ == Page::Sound && dragging_.empty())
-            ReadAudio(false);
         if (page_ == Page::Cast)
             ReadMode();
         return true;

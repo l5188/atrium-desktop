@@ -55,6 +55,8 @@ public sealed partial class MainWindow : Window, IDisposable
             s => s.NearEnter, (s, v) => s.NearEnter = v, false),
         new("near", Loc.T("Leave distance"), 2, 200, 2, "px",
             s => s.NearLeave, (s, v) => s.NearLeave = v, false),
+        new("appVolume", Loc.T("Volume change per notch"), 1, 20, 1, "%",
+            s => s.TaskbarAppVolumeStep, (s, v) => s.TaskbarAppVolumeStep = v, false),
     ];
 
     private static string[] PageTitles =>
@@ -268,6 +270,7 @@ public sealed partial class MainWindow : Window, IDisposable
             ["dock"] = (DockRows, false, true),
             ["notify"] = (NotifyRows, true, true),
             ["near"] = (NearRows, false, true),
+            ["appVolume"] = (TaskbarAppVolumeRows, false, true),
         };
         var placed = new Dictionary<string, int>();
         foreach (var d in Sliders)
@@ -378,6 +381,7 @@ public sealed partial class MainWindow : Window, IDisposable
         RunningSwitch.IsOn = CurrentSettings.ShowRunning;
         ClickWindowPickerSwitch.IsOn = CurrentSettings.ClickWindowPicker;
         TaskbarAppVolumeSwitch.IsOn = CurrentSettings.TaskbarAppVolume;
+        TaskbarAppVolumeOptions.Visibility = CurrentSettings.TaskbarAppVolume ? Visibility.Visible : Visibility.Collapsed;
         GenieSwitch.IsOn = CurrentSettings.GenieMinimize;
         GenieSpeedRow.Visibility = CurrentSettings.GenieMinimize ? Visibility.Visible : Visibility.Collapsed;
         (CurrentSettings.GenieSpeed switch
@@ -549,7 +553,11 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnRiseNearToggled(object s, RoutedEventArgs e) => Set(x => x.RiseNear = RiseNearSwitch.IsOn);
     private void OnMagnifyNearToggled(object s, RoutedEventArgs e) => Set(x => x.MagnifyNear = MagnifyNearSwitch.IsOn);
     private void OnRunningToggled(object s, RoutedEventArgs e) => Set(x => x.ShowRunning = RunningSwitch.IsOn);
-    private void OnTaskbarAppVolumeToggled(object s, RoutedEventArgs e) => Set(x => x.TaskbarAppVolume = TaskbarAppVolumeSwitch.IsOn);
+    private void OnTaskbarAppVolumeToggled(object s, RoutedEventArgs e) => Set(x =>
+    {
+        x.TaskbarAppVolume = TaskbarAppVolumeSwitch.IsOn;
+        TaskbarAppVolumeOptions.Visibility = x.TaskbarAppVolume ? Visibility.Visible : Visibility.Collapsed;
+    });
     private void OnClickWindowPickerToggled(object s, RoutedEventArgs e) => Set(x => x.ClickWindowPicker = ClickWindowPickerSwitch.IsOn);
     private void OnGenieToggled(object s, RoutedEventArgs e) => Set(x =>
     {
