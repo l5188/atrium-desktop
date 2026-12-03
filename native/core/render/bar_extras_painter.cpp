@@ -1,6 +1,7 @@
 #include "bar_extras_painter.h"
 
 #include "continuous_corners.h"
+#include "round_stroke.h"
 
 #include <algorithm>
 #include <cmath>
@@ -84,33 +85,59 @@ void BarExtrasPainter::DrawLogo(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, float o
     }
 }
 
+void BarExtrasPainter::SyncFactory(ID2D1Factory* factory)
+{
+    if (factory_.get() == factory)
+        return;
+    factory_.copy_from(factory);
+    launchpadPath_ = nullptr;
+    launchpadSQ_ = 0;
+    launchpadStrokeQ_ = 0;
+    stacksFolder_ = nullptr;
+    stacksBehind_ = nullptr;
+}
+
 void BarExtrasPainter::DrawLaunchpad(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink)
 {
     // Four squares in outline, as large as the Windows logo: the four corners of the whole are sharp, every
     // other corner round.
     const D2D1_RECT_F box = Square(r, 0.80f);
-    const float s = box.right - box.left, stroke = std::max(1.f, s * 0.065f), gap = s * 0.12f, pane = (s - gap) / 2;
-    const float round = pane * 0.32f - stroke / 2;
+    const float s = box.right - box.left, stroke = std::max(1.f, s * 0.065f);
     winrt::com_ptr<ID2D1Factory> factory;
     d2d->GetFactory(factory.put());
-    winrt::com_ptr<ID2D1PathGeometry> path;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    if (!factory || FAILED(factory->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put())))
+    if (!factory || s <= 0.001f)
         return;
-    for (int i = 0; i < 4; ++i) {
-        const int col = i % 2, row = i / 2;
-        const float x0 = box.left + float(col) * (pane + gap) + stroke / 2, y0 = box.top + float(row) * (pane + gap) + stroke / 2;
-        const float x1 = x0 + pane - stroke, y1 = y0 + pane - stroke;
-        // Top left, top right, bottom right, bottom left: the one at the whole's corner is sharp.
-        const int sharp = row == 0 ? col : 3 - col;
-        float radii[4] = {round, round, round, round};
-        radii[sharp] = 0;
-        AddRoundedSquare(sink.get(), D2D1::RectF(x0, y0, x1, y1), radii);
+    SyncFactory(factory.get());
+    const int sQ = int(std::lround(s * 8.f)), strokeQ = int(std::lround(stroke * 8.f));
+    if (!launchpadPath_ || launchpadSQ_ != sQ || launchpadStrokeQ_ != strokeQ) {
+        const float cachedS = float(sQ) / 8.f, cachedStroke = float(strokeQ) / 8.f;
+        const float gap = cachedS * 0.12f, pane = (cachedS - gap) / 2, round = pane * 0.32f - cachedStroke / 2;
+        winrt::com_ptr<ID2D1PathGeometry> path;
+        winrt::com_ptr<ID2D1GeometrySink> sink;
+        if (FAILED(factory->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put())))
+            return;
+        for (int i = 0; i < 4; ++i) {
+            const int col = i % 2, row = i / 2;
+            const float x0 = float(col) * (pane + gap) + cachedStroke / 2, y0 = float(row) * (pane + gap) + cachedStroke / 2;
+            const float x1 = x0 + pane - cachedStroke, y1 = y0 + pane - cachedStroke;
+            // Top left, top right, bottom right, bottom left: the one at the whole's corner is sharp.
+            const int sharp = row == 0 ? col : 3 - col;
+            float radii[4] = {round, round, round, round};
+            radii[sharp] = 0;
+            AddRoundedSquare(sink.get(), D2D1::RectF(x0, y0, x1, y1), radii);
+        }
+        if (FAILED(sink->Close()))
+            return;
+        launchpadPath_ = std::move(path);
+        launchpadSQ_ = sQ;
+        launchpadStrokeQ_ = strokeQ;
     }
-    if (FAILED(sink->Close()))
-        return;
+    D2D1_MATRIX_3X2_F previous;
+    d2d->GetTransform(&previous);
+    d2d->SetTransform(D2D1::Matrix3x2F::Translation(box.left, box.top) * previous);
     brush->SetColor(ink);
-    d2d->DrawGeometry(path.get(), brush, stroke);
+    d2d->DrawGeometry(launchpadPath_.get(), brush, stroke);
+    d2d->SetTransform(previous);
 }
 
 void BarExtrasPainter::DrawMusic(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, const MusicBars& bars, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink)
@@ -132,49 +159,57 @@ void BarExtrasPainter::DrawStacks(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID2D1
     d2d->GetFactory(factory.put());
     const D2D1_RECT_F box = Square(r, 0.74f);
     const float s = box.right - box.left, stroke = std::max(1.f, s * 0.075f);
-    auto at = [&](float u, float v) { return D2D1::Point2F(box.left + u * s, box.top + v * s); };
-    // The front folder: a body with a tab rising at its top left, rounded at every corner.
-    winrt::com_ptr<ID2D1PathGeometry> folder;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    if (FAILED(factory->CreatePathGeometry(folder.put())) || FAILED(folder->Open(sink.put())))
+    if (!factory || s <= 0.001f)
         return;
-    const float rr = 0.07f;
-    sink->BeginFigure(at(0.f, 0.34f + rr), D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(at(0.f, 1.f - rr));
-    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(0.f, 1.f), at(rr, 1.f)));
-    sink->AddLine(at(0.86f - rr, 1.f));
-    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(0.86f, 1.f), at(0.86f, 1.f - rr)));
-    sink->AddLine(at(0.86f, 0.42f + rr));
-    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(0.86f, 0.42f), at(0.86f - rr, 0.42f)));
-    sink->AddLine(at(0.43f, 0.42f));
-    sink->AddLine(at(0.34f, 0.26f));
-    sink->AddLine(at(rr, 0.26f));
-    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(0.f, 0.26f), at(0.f, 0.26f + rr)));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close()))
-        return;
-    // The folder behind: only its top and right edges show, up and to the right of the front one.
-    winrt::com_ptr<ID2D1PathGeometry> behind;
-    sink = nullptr;
-    if (FAILED(factory->CreatePathGeometry(behind.put())) || FAILED(behind->Open(sink.put())))
-        return;
-    sink->BeginFigure(at(0.30f, 0.12f), D2D1_FIGURE_BEGIN_HOLLOW);
-    sink->AddLine(at(1.f - rr, 0.12f));
-    sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(1.f, 0.12f), at(1.f, 0.12f + rr)));
-    sink->AddLine(at(1.f, 0.84f));
-    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-    if (FAILED(sink->Close()))
-        return;
-    winrt::com_ptr<ID2D1StrokeStyle> round;
-    const auto props = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
-    if (FAILED(factory->CreateStrokeStyle(props, nullptr, 0, round.put())))
-        return;
+    SyncFactory(factory.get());
+    if (!stacksFolder_ || !stacksBehind_) {
+        auto at = [](float u, float v) { return D2D1::Point2F(u, v); };
+        // The front folder: a body with a tab rising at its top left, rounded at every corner.
+        winrt::com_ptr<ID2D1PathGeometry> folder;
+        winrt::com_ptr<ID2D1GeometrySink> sink;
+        if (FAILED(factory->CreatePathGeometry(folder.put())) || FAILED(folder->Open(sink.put())))
+            return;
+        const float rr = 0.07f;
+        sink->BeginFigure(at(0.f, 0.34f + rr), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(at(0.f, 1.f - rr));
+        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(0.f, 1.f), at(rr, 1.f)));
+        sink->AddLine(at(0.86f - rr, 1.f));
+        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(0.86f, 1.f), at(0.86f, 1.f - rr)));
+        sink->AddLine(at(0.86f, 0.42f + rr));
+        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(0.86f, 0.42f), at(0.86f - rr, 0.42f)));
+        sink->AddLine(at(0.43f, 0.42f));
+        sink->AddLine(at(0.34f, 0.26f));
+        sink->AddLine(at(rr, 0.26f));
+        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(0.f, 0.26f), at(0.f, 0.26f + rr)));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (FAILED(sink->Close()))
+            return;
+        // The folder behind: only its top and right edges show, up and to the right of the front one.
+        winrt::com_ptr<ID2D1PathGeometry> behind;
+        sink = nullptr;
+        if (FAILED(factory->CreatePathGeometry(behind.put())) || FAILED(behind->Open(sink.put())))
+            return;
+        sink->BeginFigure(at(0.30f, 0.12f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddLine(at(1.f - rr, 0.12f));
+        sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(at(1.f, 0.12f), at(1.f, 0.12f + rr)));
+        sink->AddLine(at(1.f, 0.84f));
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        if (FAILED(sink->Close()))
+            return;
+        stacksFolder_ = std::move(folder);
+        stacksBehind_ = std::move(behind);
+    }
+    ID2D1StrokeStyle* round = RoundStroke(d2d);
+    D2D1_MATRIX_3X2_F previous;
+    d2d->GetTransform(&previous);
+    d2d->SetTransform(D2D1::Matrix3x2F::Scale(s, s) * D2D1::Matrix3x2F::Translation(box.left, box.top) * previous);
     brush->SetColor(ink);
-    d2d->DrawGeometry(folder.get(), brush, stroke, round.get());
+    d2d->DrawGeometry(stacksFolder_.get(), brush, stroke / s, round);
     D2D1_COLOR_F back = ink;
     back.a *= 0.55f;
     brush->SetColor(back);
-    d2d->DrawGeometry(behind.get(), brush, stroke, round.get());
+    d2d->DrawGeometry(stacksBehind_.get(), brush, stroke / s, round);
+    d2d->SetTransform(previous);
 }
 
 } // namespace atrium

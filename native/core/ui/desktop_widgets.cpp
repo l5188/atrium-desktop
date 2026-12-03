@@ -626,18 +626,40 @@ void DesktopWidgets::PaintShadow(Canvas& c, D2D1_RECT_F face)
     ID2D1DeviceContext* d2d = c.D2D();
     winrt::com_ptr<ID2D1Factory> factory;
     d2d->GetFactory(factory.put());
-    winrt::com_ptr<ID2D1RectangleGeometry> outer;
-    winrt::com_ptr<ID2D1RoundedRectangleGeometry> inner;
-    winrt::com_ptr<ID2D1PathGeometry> ring;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
+    if (!factory)
+        return;
+    if (shadowFactory_.get() != factory.get()) {
+        shadowRings_.clear();
+        shadowFactory_.copy_from(factory.get());
+    }
     const D2D1_RECT_F px = c.Px(face);
     const float r = kWidgetRadius * c.scale, room = 14 * c.scale;
-    if (FAILED(factory->CreateRectangleGeometry(D2D1::RectF(px.left - room, px.top - room, px.right + room, px.bottom + room), outer.put())) ||
-        FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(px, r, r), inner.put())) || FAILED(factory->CreatePathGeometry(ring.put())) ||
-        FAILED(ring->Open(sink.put())) || FAILED(outer->CombineWithGeometry(inner.get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.get())) ||
-        FAILED(sink->Close()))
-        return;
-    d2d->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), ring.get()), nullptr);
+    const int lQ = int(std::lround(px.left * 4.f)), tQ = int(std::lround(px.top * 4.f));
+    const int rQ = int(std::lround(px.right * 4.f)), bQ = int(std::lround(px.bottom * 4.f));
+    const int radQ = int(std::lround(r * 4.f)), roomQ = int(std::lround(room * 4.f));
+    ID2D1PathGeometry* cached = nullptr;
+    for (auto& e : shadowRings_) {
+        if (e.lQ == lQ && e.tQ == tQ && e.rQ == rQ && e.bQ == bQ && e.radQ == radQ && e.roomQ == roomQ) {
+            e.lastUsed = ++shadowStamp_;
+            cached = e.ring.get();
+            break;
+        }
+    }
+    if (!cached) {
+        winrt::com_ptr<ID2D1RectangleGeometry> outer;
+        winrt::com_ptr<ID2D1RoundedRectangleGeometry> inner;
+        winrt::com_ptr<ID2D1PathGeometry> ring;
+        winrt::com_ptr<ID2D1GeometrySink> sink;
+        const D2D1_RECT_F qx = D2D1::RectF(float(lQ) / 4.f, float(tQ) / 4.f, float(rQ) / 4.f, float(bQ) / 4.f);
+        const float qr = float(radQ) / 4.f, qroom = float(roomQ) / 4.f;
+        if (FAILED(factory->CreateRectangleGeometry(D2D1::RectF(qx.left - qroom, qx.top - qroom, qx.right + qroom, qx.bottom + qroom), outer.put())) ||
+            FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(qx, qr, qr), inner.put())) || FAILED(factory->CreatePathGeometry(ring.put())) ||
+            FAILED(ring->Open(sink.put())) || FAILED(outer->CombineWithGeometry(inner.get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.get())) ||
+            FAILED(sink->Close()))
+            return;
+        cached = InsertLru(shadowRings_, 16, ShadowRingEntry{lQ, tQ, rQ, bQ, radQ, roomQ, std::move(ring), 0}, ++shadowStamp_).ring.get();
+    }
+    d2d->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), cached), nullptr);
     for (int i = 9; i >= 1; --i)
         c.Fill(D2D1::RectF(face.left - float(i), face.top - float(i) + 2, face.right + float(i), face.bottom + float(i) + 2), kWidgetRadius + float(i),
                D2D1::ColorF(0, 0, 0, 0.018f));

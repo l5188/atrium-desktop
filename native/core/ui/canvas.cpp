@@ -121,37 +121,34 @@ void Canvas::Circle(float cx, float cy, float radius, D2D1_COLOR_F c)
 
 void Canvas::Gradient(D2D1_RECT_F r, float radius, D2D1_COLOR_F a, D2D1_COLOR_F b, bool vertical)
 {
-    a.a *= alpha_;
-    b.a *= alpha_;
     const D2D1_RECT_F p = Px(r);
-    D2D1_GRADIENT_STOP stops[] = {{0, a}, {1, b}};
-    winrt::com_ptr<ID2D1GradientStopCollection> collection;
-    winrt::com_ptr<ID2D1LinearGradientBrush> brush;
-    if (FAILED(d2d_->CreateGradientStopCollection(stops, 2, collection.put())) ||
-        FAILED(d2d_->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(p.left, p.top), vertical ? D2D1::Point2F(p.left, p.bottom) : D2D1::Point2F(p.right, p.top)),
-            collection.get(), brush.put())))
+    ID2D1LinearGradientBrush* brush = s_.brushes_.LinearGradient(d2d_, a, b);
+    if (!brush)
         return;
+    brush->SetStartPoint(D2D1::Point2F(p.left, p.top));
+    brush->SetEndPoint(vertical ? D2D1::Point2F(p.left, p.bottom) : D2D1::Point2F(p.right, p.top));
+    brush->SetOpacity(alpha_);
     if (radius > 0)
-        FillContinuousRect(d2d_, p, radius * scale, brush.get());
+        FillContinuousRect(d2d_, p, radius * scale, brush);
     else
-        d2d_->FillRectangle(p, brush.get());
+        d2d_->FillRectangle(p, brush);
 }
 
 void Canvas::Crescent(float cx, float cy, float radius, float dx, float dy, float cut, D2D1_COLOR_F c)
 {
+    const float r = radius * scale;
+    if (r <= 0.001f)
+        return;
     winrt::com_ptr<ID2D1Factory> f;
     d2d_->GetFactory(f.put());
-    winrt::com_ptr<ID2D1EllipseGeometry> disc, bite;
-    winrt::com_ptr<ID2D1PathGeometry> path;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    if (FAILED(f->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(cx * scale, cy * scale), radius * scale, radius * scale), disc.put())) ||
-        FAILED(f->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F((cx + dx) * scale, (cy + dy) * scale), cut * scale, cut * scale), bite.put())) ||
-        FAILED(f->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put())))
+    ID2D1PathGeometry* path = Geometries().Crescent(f.get(), dx / radius, dy / radius, cut / radius);
+    if (!path)
         return;
-    disc->CombineWithGeometry(bite.get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.get());
-    sink->Close();
-    d2d_->FillGeometry(path.get(), Brush(c));
+    D2D1_MATRIX_3X2_F previous;
+    d2d_->GetTransform(&previous);
+    d2d_->SetTransform(D2D1::Matrix3x2F::Scale(r, r) * D2D1::Matrix3x2F::Translation(cx * scale, cy * scale) * previous);
+    d2d_->FillGeometry(path, Brush(c));
+    d2d_->SetTransform(previous);
 }
 
 void Canvas::Polygon(std::span<const D2D1_POINT_2F> points, D2D1_COLOR_F c, float round)
@@ -169,47 +166,43 @@ void Canvas::Polygon(std::span<const D2D1_POINT_2F> points, D2D1_COLOR_F c, floa
     c = InkAt(bounds, c, unused);
     winrt::com_ptr<ID2D1Factory> f;
     d2d_->GetFactory(f.put());
-    winrt::com_ptr<ID2D1PathGeometry> path;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    if (FAILED(f->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put())))
-        return;
-    sink->BeginFigure(D2D1::Point2F(points[0].x * scale, points[0].y * scale), D2D1_FIGURE_BEGIN_FILLED);
-    for (const auto& p : points.subspan(1))
-        sink->AddLine(D2D1::Point2F(p.x * scale, p.y * scale));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close()))
-        return;
+    winrt::com_ptr<ID2D1PathGeometry> owned;
+    ID2D1PathGeometry* path = Geometries().Polygon(f.get(), points, scale);
+    if (!path) {
+        winrt::com_ptr<ID2D1GeometrySink> sink;
+        if (!f || FAILED(f->CreatePathGeometry(owned.put())) || FAILED(owned->Open(sink.put())))
+            return;
+        sink->BeginFigure(D2D1::Point2F(points[0].x * scale, points[0].y * scale), D2D1_FIGURE_BEGIN_FILLED);
+        for (const auto& p : points.subspan(1))
+            sink->AddLine(D2D1::Point2F(p.x * scale, p.y * scale));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (FAILED(sink->Close()))
+            return;
+        path = owned.get();
+    }
     ID2D1SolidColorBrush* brush = Brush(c);
-    d2d_->FillGeometry(path.get(), brush);
-    if (round <= 0)
-        return;
-    // Round corners: the outline stroked as wide as the rounding, with round joins.
-    winrt::com_ptr<ID2D1StrokeStyle> joins;
-    const auto props = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
-    if (SUCCEEDED(f->CreateStrokeStyle(props, nullptr, 0, joins.put())))
-        d2d_->DrawGeometry(path.get(), brush, 2 * round * scale, joins.get());
+    d2d_->FillGeometry(path, brush);
+    if (round > 0)
+        d2d_->DrawGeometry(path, brush, 2 * round * scale, RoundStroke(d2d_));
 }
 
 void Canvas::Arc(float cx, float cy, float radius, float a0, float a1, D2D1_COLOR_F c, float width)
 {
-    if (a1 - a0 < 0.5f)
+    const float r = radius * scale;
+    if (a1 - a0 < 0.5f || r <= 0.001f)
         return;
     D2D1_COLOR_F unused;
     c = InkAt(D2D1::RectF(cx - radius, cy - radius, cx + radius, cy + radius), c, unused);
     winrt::com_ptr<ID2D1Factory> f;
     d2d_->GetFactory(f.put());
-    winrt::com_ptr<ID2D1PathGeometry> g;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    if (FAILED(f->CreatePathGeometry(g.put())) || FAILED(g->Open(sink.put())))
+    ID2D1PathGeometry* g = Geometries().Arc(f.get(), a1 - a0);
+    if (!g)
         return;
-    const float k = std::numbers::pi_v<float> / 180.f, r = radius * scale;
-    a1 = std::min(a1, a0 + 359.9f);
-    sink->BeginFigure(D2D1::Point2F(cx * scale + r * std::cos(a0 * k), cy * scale + r * std::sin(a0 * k)), D2D1_FIGURE_BEGIN_HOLLOW);
-    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx * scale + r * std::cos(a1 * k), cy * scale + r * std::sin(a1 * k)), D2D1::SizeF(r, r), 0,
-                                  D2D1_SWEEP_DIRECTION_CLOCKWISE, a1 - a0 > 180 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-    sink->Close();
-    d2d_->DrawGeometry(g.get(), Brush(c), width * scale, RoundStroke(d2d_));
+    D2D1_MATRIX_3X2_F previous;
+    d2d_->GetTransform(&previous);
+    d2d_->SetTransform(D2D1::Matrix3x2F::Rotation(a0) * D2D1::Matrix3x2F::Scale(r, r) * D2D1::Matrix3x2F::Translation(cx * scale, cy * scale) * previous);
+    d2d_->DrawGeometry(g, Brush(c), (width * scale) / r, RoundStroke(d2d_));
+    d2d_->SetTransform(previous);
 }
 
 IDWriteTextFormat* Canvas::Format(float px, DWRITE_FONT_WEIGHT w, bool glyph, int align, bool wrap)
@@ -450,34 +443,41 @@ std::vector<D2D1_RECT_F> Canvas::TextRange(const std::wstring& s, D2D1_RECT_F r,
 
 void Canvas::ImageCircle(const std::wstring& key, const IconImage& image, D2D1_RECT_F r)
 {
-    winrt::com_ptr<ID2D1Factory> f;
-    d2d_->GetFactory(f.put());
-    winrt::com_ptr<ID2D1EllipseGeometry> g;
-    D2D1_RECT_F p = Px(r);
-    if (FAILED(f->CreateEllipseGeometry(
-            D2D1::Ellipse(D2D1::Point2F((p.left + p.right) / 2, (p.top + p.bottom) / 2), (p.right - p.left) / 2, (p.bottom - p.top) / 2), g.put())))
+    ID2D1Bitmap* b = Bitmap(key, image);
+    if (!b)
         return;
-    d2d_->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), g.get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
-    Image(key, image, r);
-    d2d_->PopLayer();
+    const auto bmpSize = b->GetSize();
+    const D2D1_RECT_F p = Px(r);
+    const float w = p.right - p.left, h = p.bottom - p.top;
+    if (bmpSize.width <= 0 || bmpSize.height <= 0 || w <= 0 || h <= 0)
+        return;
+    if (!s_.brushes_.circleBrush) {
+        const auto props = D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        if (FAILED(d2d_->CreateBitmapBrush(b, props, s_.brushes_.circleBrush.put())))
+            return;
+    } else {
+        s_.brushes_.circleBrush->SetBitmap(b);
+    }
+    s_.brushes_.circleBrush->SetOpacity(alpha_);
+    s_.brushes_.circleBrush->SetTransform(D2D1::Matrix3x2F::Scale(w / bmpSize.width, h / bmpSize.height) * D2D1::Matrix3x2F::Translation(p.left, p.top));
+    d2d_->FillEllipse(D2D1::Ellipse(D2D1::Point2F((p.left + p.right) / 2, (p.top + p.bottom) / 2), w / 2, h / 2), s_.brushes_.circleBrush.get());
 }
 
 void Canvas::Ripple(D2D1_RECT_F r, float radius, float x, float y, float t, D2D1_COLOR_F c)
 {
     t = std::clamp(t, 0.f, 1.f);
     const D2D1_RECT_F p = Px(r);
-    float reach = std::hypot(r.right - r.left, r.bottom - r.top) * scale;
-    float rr = std::max(1.f, reach * (1 - (1 - t) * (1 - t) * (1 - t)));
-    float a = c.a * alpha_ * (1 - t) * (1 - t);
-    D2D1_GRADIENT_STOP stops[] = {
-        {0.f, D2D1::ColorF(c.r, c.g, c.b, a * 0.55f)}, {0.75f, D2D1::ColorF(c.r, c.g, c.b, a)}, {1.f, D2D1::ColorF(c.r, c.g, c.b, 0)}};
-    winrt::com_ptr<ID2D1GradientStopCollection> coll;
-    winrt::com_ptr<ID2D1RadialGradientBrush> brush;
-    D2D1_POINT_2F centre = D2D1::Point2F(x * scale, y * scale);
-    if (FAILED(d2d_->CreateGradientStopCollection(stops, 3, coll.put())) ||
-        FAILED(d2d_->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(centre, D2D1::Point2F(), rr, rr), coll.get(), brush.put())))
+    const float reach = std::hypot(r.right - r.left, r.bottom - r.top) * scale;
+    const float rr = std::max(1.f, reach * (1 - (1 - t) * (1 - t) * (1 - t)));
+    const float a = c.a * alpha_ * (1 - t) * (1 - t);
+    ID2D1RadialGradientBrush* brush = s_.brushes_.RippleBrush(d2d_, c.r, c.g, c.b);
+    if (!brush)
         return;
-    FillContinuousRect(d2d_, p, radius * scale, brush.get());
+    brush->SetCenter(D2D1::Point2F(x * scale, y * scale));
+    brush->SetRadiusX(rr);
+    brush->SetRadiusY(rr);
+    brush->SetOpacity(a);
+    FillContinuousRect(d2d_, p, radius * scale, brush);
 }
 
 void Canvas::BeginBlur()

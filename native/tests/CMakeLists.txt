@@ -143,6 +143,12 @@ gtest_discover_tests(icon_cache_tests
     DISCOVERY_MODE PRE_TEST
     PROPERTIES LABELS "unit" TIMEOUT 20)
 
+add_executable(render_cache_tests gtest_mta_env.cpp render_cache.cpp)
+target_link_libraries(render_cache_tests PRIVATE atrium_core_lib GTest::gtest_main)
+gtest_discover_tests(render_cache_tests
+    DISCOVERY_MODE PRE_TEST
+    PROPERTIES LABELS "unit" TIMEOUT 30)
+
 add_executable(panel_fixes_tests gtest_mta_env.cpp panel_fixes.cpp)
 target_link_libraries(panel_fixes_tests PRIVATE atrium_core_lib GTest::gtest_main)
 gtest_discover_tests(panel_fixes_tests

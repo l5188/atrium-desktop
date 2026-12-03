@@ -113,7 +113,7 @@ private:
     void Menu(Widget& w);
     void Activate(Widget& w);
     void Paint(Widget& w, Canvas& c);
-    static void PaintShadow(Canvas& c, D2D1_RECT_F face);
+    void PaintShadow(Canvas& c, D2D1_RECT_F face);
     // Notes and reminders: a click starts typing, keys edit, losing the focus ends it.
     void Click(Widget& w, POINT content);
     void StartEdit(Widget& w, int item);
@@ -181,6 +181,14 @@ private:
     int restackFollowupStage_ = 0;
     ULONGLONG lastRestackLog_ = 0;
     std::wstring lastRestackSig_;
+    struct ShadowRingEntry {
+        int lQ = 0, tQ = 0, rQ = 0, bQ = 0, radQ = 0, roomQ = 0;
+        winrt::com_ptr<ID2D1PathGeometry> ring;
+        uint64_t lastUsed = 0;
+    };
+    winrt::com_ptr<ID2D1Factory> shadowFactory_;
+    std::vector<ShadowRingEntry> shadowRings_;
+    uint64_t shadowStamp_ = 0;
     // Only Restack may change a widget's place in the z-order: anything else
     // (showing the window, a click, the system) is held back in WM_WINDOWPOSCHANGING.
     bool zMoving_ = false;

@@ -9,6 +9,7 @@
 
 #include "icon_image.h"
 #include "render/glass_panel.h"
+#include "ui/canvas_cache.h"
 #include "ui/popup_theme.h"
 
 #include <windows.h>
@@ -147,6 +148,7 @@ public:
 
 private:
     ID2D1Bitmap* Bitmap(const std::wstring& key, const IconImage& image); // cached under key
+    CanvasGeometries& Geometries();
     IDWriteTextFormat* Format(float px, DWRITE_FONT_WEIGHT w, bool glyph, int align, bool wrap);
     D2D1_COLOR_F InkAt(D2D1_RECT_F r, D2D1_COLOR_F c, D2D1_COLOR_F& haloInk) const; // c, and its halo, for what is under r
     ID2D1SolidColorBrush* Brush(D2D1_COLOR_F c);
@@ -324,6 +326,7 @@ private:
     float roundedMaskRadius_ = 0;
     std::map<std::tuple<int, int, bool, int, bool>, winrt::com_ptr<IDWriteTextFormat>> formats_;
     std::map<std::wstring, winrt::com_ptr<ID2D1Bitmap>> bitmaps_;
+    CanvasBrushes brushes_;
 };
 
 } // namespace atrium

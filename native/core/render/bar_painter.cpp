@@ -79,7 +79,7 @@ void DrawAppBadge(ID2D1DeviceContext2* d2d, IDWriteFactory3* dwrite, IDWriteText
     float w = h;
     if (count >= 10) {
         winrt::com_ptr<IDWriteTextLayout> layout;
-        if (SUCCEEDED(dwrite->CreateTextLayout(n.c_str(), UINT32(n.size()), f, 200.f, h, layout.put()))) {
+        if (SUCCEEDED(UiTextLayout(dwrite, n, f, 200.f, h, layout.put()))) {
             DWRITE_TEXT_METRICS tm{};
             if (SUCCEEDED(layout->GetMetrics(&tm)))
                 w = std::max(h, tm.width + h * 0.50f);

@@ -41,12 +41,14 @@ struct Surface::Shared {
     winrt::com_ptr<IDCompositionDevice> dcomp;
     winrt::com_ptr<ID2D1Factory1> d2dFactory;
     winrt::com_ptr<ID2D1Device> d2d;
+    CanvasGeometries geometries;
     bool lost = false;
     Shared() = default;
     Shared(const Shared&) = delete;
     Shared& operator=(const Shared&) = delete;
     ~Shared()
     {
+        geometries.Clear();
         if (d2d)
             ForgetContinuousMaskDomain(d2d.as<IUnknown>().get());
     }
@@ -619,12 +621,15 @@ void Surface::ResetDevice()
     calloutMask_ = nullptr;
     roundedMask_ = nullptr;
     blur_ = nullptr; // an effect belongs to the device context that made it
+    brushes_.Clear();
     bitmaps_.clear();
     bufW_ = bufH_ = 0;
     if (shared_)
         shared_->dcomp->Commit();
     shared_ = nullptr;
 }
+
+CanvasGeometries& Canvas::Geometries() { return s_.shared_->geometries; }
 
 // A lost frame is drawn again on the fresh device at once: nothing else may ask for one, and the
 // window would show only its glass. A device that keeps failing is not retried in a loop.

@@ -21,15 +21,22 @@ public:
     // The Windows logo, as four panes in Windows 11's light-to-deep blue.
     void DrawLogo(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, float opacity);
     // Launchpad: nine small apps, three by three, in outline, in the bar's ink.
-    static void DrawLaunchpad(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink);
+    void DrawLaunchpad(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink);
     // Now playing: five round-ended bars in the bar's ink, as tall as `bars` has them.
     static void DrawMusic(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, const MusicBars& bars, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink);
     // Folder stacks: a folder drawn in outline with a second one behind it, in the bar's ink.
-    static void DrawStacks(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink);
+    void DrawStacks(ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink);
 
 private:
+    void SyncFactory(ID2D1Factory* factory);
+
     winrt::com_ptr<ID2D1LinearGradientBrush> logoBlue_; // the logo's panes and their lit edge
     winrt::com_ptr<ID2D1SolidColorBrush> logoSheen_;
+    winrt::com_ptr<ID2D1Factory> factory_;
+    winrt::com_ptr<ID2D1PathGeometry> launchpadPath_;
+    int launchpadSQ_ = 0, launchpadStrokeQ_ = 0;
+    winrt::com_ptr<ID2D1PathGeometry> stacksFolder_;
+    winrt::com_ptr<ID2D1PathGeometry> stacksBehind_;
 };
 
 } // namespace atrium
