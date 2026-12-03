@@ -133,6 +133,7 @@ public sealed partial class MainWindow
         if (_mains[index] == MainStage) ShowStagePreview(true);
         if (_mains[index] == MainDisplays) RefreshDisplays();
         if (_mains[index] == MainSystem) EnsureAdminCard();
+        if (_mains[index] == MainMenuBar) RefreshMenuBarPreview();
         if (index >= 10) EnterModulePage(index);
         else LeaveModulePages();
         ContinuousCorners.Install(_mains[index]);
@@ -190,7 +191,7 @@ public sealed partial class MainWindow
     {
         double w = e.NewSize.Width;
         HeroFrame.Height = Math.Clamp(Math.Round(w * 0.52), 280, 580);
-        NotifyStage.Height = Math.Clamp(Math.Round(w * 0.42), 260, 440);
+        NotifyStage.Height = MainMenuBar.MenuBarStage.Height = Math.Clamp(Math.Round(w * 0.42), 260, 440); // a strip of screen, as the notifications
     }
 
     private void OnLoupeToggled(object sender, RoutedEventArgs e)

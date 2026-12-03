@@ -54,6 +54,11 @@ inline bool IsWpnDatabaseFile(std::wstring_view fileName)
            equalsAsciiNoCase(fileName, L"wpndatabase.db-journal");
 }
 
+// A read that failed (the notification platform unavailable, #295) is tried again after a second, doubling
+// up to a minute, not at once over and over; logged the first few times in a row, then every hundredth.
+inline ULONGLONG WpnFailureBackoffMs(int failures) { return failures <= 0 ? 0 : std::min<ULONGLONG>(1000ULL << std::min(failures - 1, 6), 60000); }
+inline bool ShouldLogWpnFailure(int failures) { return failures <= 3 || failures % 100 == 0; }
+
 inline ULONGLONG WpnNoOpBackoffMs(int noOpStreak)
 {
     if (noOpStreak <= 0)

@@ -15,8 +15,10 @@
 #include "shell/radios.h"
 #include "shell/system_status.h"
 #include "shell/wifi.h"
+#include "ui/list_scroll.h"
 #include "ui/surface.h"
 
+#include <array>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -42,8 +44,11 @@ public:
     ControlCenter(const ControlCenter&) = delete;
     ControlCenter& operator=(const ControlCenter&) = delete;
 
+    // What opens: the whole centre, or one of its pages alone (the menu bar's Wi-Fi and Bluetooth
+    // entries), which then has no way back to the rest: Esc and its header close it.
+    enum class Panel { All, Wifi, Bluetooth };
     // anchor: the status ring on screen; bar: the bar's glass shape.
-    void Open(RECT anchor, RECT bar);
+    void Open(RECT anchor, RECT bar, Panel panel = Panel::All);
     void Close();
     bool Visible() const { return surface_.Visible(); }
     ULONGLONG LastClosed() const { return lastClosed_; }
@@ -56,6 +61,8 @@ public:
     void SetStatus(const SystemStatus& status);
     // Windows reported the built-in screen's brightness (keys, quick settings).
     void BrightnessChanged(int percent);
+    // An app session changed outside this panel (for example a taskbar gesture).
+    void AudioChanged();
     // Stage Manager's state, for its switch.
     void SetStage(bool on, bool onRight);
     void SetDoNotDisturb(bool on);
@@ -69,15 +76,18 @@ public:
     std::function<bool()> quietIsOurs; // True when Windows DND is held by Atrium's hideBanners setting
 
 private:
+    friend struct ControlCenterAudioProbe;
     enum class Page { Main, Wifi, Bluetooth, Sound, Cast };
     struct Hit {
         D2D1_RECT_F rect;
         std::wstring id;
     };
-    static constexpr UINT_PTR kStatusTimer = 1, kRadioRefreshTimer = 2, kWifiAgainTimer = 3;
+    static constexpr UINT_PTR kStatusTimer = 1, kRadioRefreshTimer = 2, kWifiAgainTimer = 3, kAudioRefreshTimer = 4;
     static constexpr UINT WM_CC_MODULES = WM_APP + 0x5A; // the system's switches were read (moduleSlot_)
     static constexpr float kSliderH = 68, kHeader = 58, kFooter = 46, kSection = 30, kAppRowH = 50, kModeH = 78;
-    static constexpr int kMaxRows = 6, kMaxOutputs = 4, kMaxApps = 5, kMaxDisplays = 4;
+    // Every page's list shows at most kListRows rows; more scroll within (PaintList).
+    static constexpr int kListRows = 6;
+    enum class List { Wifi, Bluetooth, Outputs, Apps, Displays, Count };
     static constexpr double kPageMs = 320;
     struct Worker {
         void Post(std::wstring key, std::function<void()> task)
@@ -134,12 +144,20 @@ private:
     void PaintWifiEmpty(Canvas& c, const Theme& t, float w, float& y);
     void PaintWifiLocationPrompt(Canvas& c, const Theme& t, float w, float& y);
     void PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card);
+    void PaintBluetoothRow(Canvas& c, const Theme& t, const BluetoothDevice& d, int i, float w, float y);
     void PaintSound(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintSoundOutputRow(Canvas& c, const Theme& t, const AudioOutput& o, int idx, float w, float y);
     void PaintSoundAppRow(Canvas& c, const Theme& t, const AudioApp& a, int idx, float w, float y);
     void PaintCast(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintCastDisplayRow(Canvas& c, const Theme& t, const WirelessDisplay& d, int idx, float w, float y);
     void PaintCastModes(Canvas& c, const Theme& t, float w, float y);
+    // A page's list of n rows from y in at most `visible` of them, scrolled
+    // within; `active` (or -1) is brought into view as the page opens. Returns the list's bottom.
+    float PaintList(Canvas& c, const Theme& t, List list, float y, int n, float rowH, int visible, int active, const std::function<void(int, float)>& row);
+    bool ScrollListAt(POINT screen, int delta);
+    void ResetLists(Page page);
+    static Page PageOf(List list);
+    void RehoverAfterScroll();
     void Link(Canvas& c, const Theme& t, const std::wstring& id, const std::wstring& label, float left, float right, float y, int align);
     void PaintSlider(Canvas& c, const Theme& t, D2D1_RECT_F card, const std::wstring& id, const std::wstring& title, const std::wstring& glyph, int value,
                      bool dim, const std::wstring& right, D2D1_RECT_F& track, bool enabled = true);
@@ -163,64 +181,23 @@ private:
     void WriteOutput();
     void Place();
     void ShowPage(Page page);
+    void Back();
+    static void OpenUri(const wchar_t* uri);
     void SetSliderAt(const std::wstring& id, float x);
     void SetBrightnessAsync(int percent);
-    bool SetVolumeIf(int v, bool unmute)
-    {
-        if (v == status_.volume && (!unmute || !status_.muted))
-            return false;
-        status_.volume = v;
-        status_.muted = status_.muted && !unmute;
-        fastWorker_.Post(L"vol", [v] { SetVolume(v); });
-        return true;
-    }
-    void WifiOp(WifiNetwork n, bool connect, UINT delayMs)
-    {
-        KillTimer(surface_.Hwnd(), kWifiAgainTimer);
-        wifiWorker_.Post({}, [this, n = std::move(n), connect, gen = scanGen_, delayMs] {
-            connect ? ConnectWifi(n) : DisconnectWifi(&n.interfaceGuid);
-            PostResult(WM_APP + 0x51, [] {}, gen, LPARAM(delayMs));
-        });
-    }
-    void CastOp(std::wstring t)
-    {
-        slowWorker_.Post({}, [this, t = std::move(t), g = castGen_]() mutable {
-            bool ok = t.empty() ? StopProjecting() : ProjectTo(t);
-            PostResult(WM_APP + 0x56, [this, g, ok, &t] { castSlot_.emplace((WPARAM(g) << 1) | WPARAM(ok), std::move(t)); });
-        });
-    }
+    bool SetVolumeIf(int v, bool unmute);
+    void WifiOp(WifiNetwork n, bool connect, UINT delayMs);
+    void CastOp(std::wstring t);
     void OnProjected();
     void OnRadiosResult();
     void OnAudioResult();
     void OnWifiList();
     bool ActivateSubpage(const std::wstring& id);
-    bool OnAsync(UINT m, WPARAM w, LPARAM l)
-    {
-        if (m == WM_APP + 0x59 && (ProjectionMode(w) != mode_ || int(l) != monitors_)) {
-            mode_ = ProjectionMode(w);
-            monitors_ = int(l);
-            surface_.Invalidate();
-        } else if (m == WM_APP + 0x51 && unsigned(w) == scanGen_ && surface_.Visible()) {
-            SetTimer(surface_.Hwnd(), kWifiAgainTimer, UINT(l), nullptr);
-        } else if (m == WM_TIMER && (w == kRadioRefreshTimer || w == kWifiAgainTimer)) {
-            KillTimer(surface_.Hwnd(), w);
-            if (surface_.Visible()) {
-                if (w == kRadioRefreshTimer)
-                    ReadRadios(true);
-                else if (onChanged)
-                    onChanged();
-                if (w == kWifiAgainTimer || std::exchange(wifiWriteDone_, false))
-                    Scan(false);
-            }
-        } else if (m != WM_APP + 0x59 && m != WM_APP + 0x51) {
-            return false;
-        }
-        return true;
-    }
+    bool OnAsync(UINT m, WPARAM w, LPARAM l);
     void StopTimers()
     {
         if (HWND h = surface_.Hwnd())
-            for (UINT_PTR t : {kStatusTimer, kRadioRefreshTimer, kWifiAgainTimer})
+            for (UINT_PTR t : {kStatusTimer, kRadioRefreshTimer, kWifiAgainTimer, kAudioRefreshTimer})
                 KillTimer(h, t);
     }
     float WinH(float s) const { return surface_.Rect().bottom > surface_.Rect().top ? float(surface_.Rect().bottom - surface_.Rect().top) / s : Size().height; }
@@ -293,6 +270,7 @@ private:
     unsigned audioGen_ = 0;
     std::wstring outputIntent_;
     Page page_ = Page::Main;
+    bool alone_ = false; // opened on one page (Panel), without the rest
     double pageMs_ = 0;
     int pageDir_ = 0;
     Page fromPage_ = Page::Main; // the page leaving while the new one comes in
@@ -317,6 +295,10 @@ private:
     ULONGLONG lastClosed_ = 0;
     bool private_ = false;
     std::map<std::wstring, motion::Follow> hoverAnim_;
+    std::array<ListScroll, size_t(List::Count)> lists_;
+    std::array<D2D1_RECT_F, size_t(List::Count)> listRooms_{}; // DIP, the page's: where each list showed
+    std::array<bool, size_t(List::Count)> listReveal_{};       // bring the active row into view (a page opened)
+    bool listMoved_ = false;                                   // a list glided this frame: what is hovered changes
     float winH_ = 0;
     int brightPending_ = -1; // a brightness the worker has yet to set
     bool brightBusy_ = false;
@@ -340,7 +322,7 @@ private:
     std::optional<std::pair<unsigned, WifiListResult>> wifiListSlot_;
     std::optional<std::pair<WPARAM, std::wstring>> castSlot_;
     HANDLE stopEvent_ = nullptr;
-    Worker fastWorker_, slowWorker_, wifiWorker_;
+    Worker fastWorker_, slowWorker_, wifiWorker_, audioWorker_;
 };
 
 } // namespace atrium

@@ -140,9 +140,43 @@ bool ShowClassicOverflow(IUIAutomation* uia, HWND tray, HANDLE stopEvent)
     return queued && WaitOverflowUsable(uia, stopEvent);
 }
 
+bool HasChevronAncestor(IUIAutomationTreeWalker* walker, IUIAutomationElement* element)
+{
+    if (!walker || !element)
+        return false;
+    winrt::com_ptr<IUIAutomationElement> cur;
+    cur.copy_from(element);
+    for (int depth = 0; depth < 3 && cur; ++depth) {
+        winrt::com_ptr<IUIAutomationElement> parent;
+        if (FAILED(walker->GetParentElement(cur.get(), parent.put())) || !parent)
+            break;
+        BSTR cls = nullptr, aid = nullptr;
+        parent->get_CurrentClassName(&cls);
+        parent->get_CurrentAutomationId(&aid);
+        const bool matched = (cls && wcsstr(cls, L"Chevron") != nullptr) || (aid && wcsstr(aid, L"Chevron") != nullptr);
+        SysFreeString(cls);
+        SysFreeString(aid);
+        if (matched)
+            return true;
+        cur = std::move(parent);
+    }
+    return false;
+}
+
+const wchar_t* ChevronReasonName(tray::OverflowChevronReason reason)
+{
+    switch (reason) {
+    case tray::OverflowChevronReason::ChevronAncestor: return L"chevron-ancestor";
+    case tray::OverflowChevronReason::BeforeAnchor: return L"before-anchor";
+    case tray::OverflowChevronReason::FirstWithoutAnchor: return L"first-without-anchor";
+    case tray::OverflowChevronReason::None: return L"none";
+    }
+    return L"none";
+}
+
 winrt::com_ptr<IUIAutomationElement> FindOverflowChevron(IUIAutomation* uia, HWND bridge)
 {
-    winrt::com_ptr<IUIAutomationElement> root, chevron;
+    winrt::com_ptr<IUIAutomationElement> root;
     winrt::com_ptr<IUIAutomationCondition> condition;
     winrt::com_ptr<IUIAutomationElementArray> elements;
     if (!uia || !bridge || FAILED(uia->ElementFromHandle(bridge, root.put())) || !root)
@@ -153,9 +187,14 @@ winrt::com_ptr<IUIAutomationElement> FindOverflowChevron(IUIAutomation* uia, HWN
     if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, value, condition.put())) ||
         FAILED(root->FindAll(TreeScope_Descendants, condition.get(), elements.put())) || !elements)
         return {};
-    int count = 0, before = 0, after = 0;
-    bool anchor = false;
+    winrt::com_ptr<IUIAutomationTreeWalker> rawWalker;
+    uia->get_RawViewWalker(rawWalker.put());
+    int count = 0;
     elements->get_Length(&count);
+    std::vector<winrt::com_ptr<IUIAutomationElement>> buttonElements;
+    std::vector<tray::OverflowButtonCandidate> candidates;
+    buttonElements.reserve(static_cast<size_t>(std::max(0, count)));
+    candidates.reserve(static_cast<size_t>(std::max(0, count)));
     for (int i = 0; i < count; ++i) {
         winrt::com_ptr<IUIAutomationElement> element;
         elements->GetElement(i, element.put());
@@ -164,24 +203,28 @@ winrt::com_ptr<IUIAutomationElement> FindOverflowChevron(IUIAutomation* uia, HWN
         BSTR id = nullptr, cls = nullptr;
         element->get_CurrentAutomationId(&id);
         element->get_CurrentClassName(&cls);
-        if (id && wcscmp(id, L"NotifyItemIcon") == 0)
-            anchor = true;
-        if (id && cls && wcscmp(id, L"SystemTrayIcon") == 0 && wcscmp(cls, L"SystemTray.NormalButton") == 0) {
-            if (!anchor) {
-                ++before;
-                chevron = element;
-            } else {
-                ++after;
-            }
-        }
+        tray::OverflowButtonCandidate cand;
+        cand.isAnchor = id && wcscmp(id, L"NotifyItemIcon") == 0;
+        cand.isSystemTrayNormal = id && cls && wcscmp(id, L"SystemTrayIcon") == 0 && wcscmp(cls, L"SystemTray.NormalButton") == 0;
+        if (cand.isSystemTrayNormal && rawWalker)
+            cand.hasChevronAncestor = HasChevronAncestor(rawWalker.get(), element.get());
         SysFreeString(id);
         SysFreeString(cls);
+        buttonElements.push_back(std::move(element));
+        candidates.push_back(cand);
     }
-    if (!anchor || before != 1 || after < 1 || !chevron) {
-        Log(L"tray: overflow chevron ambiguous anchor=%d before=%d after=%d", anchor, before, after);
+    const bool hasOverflowWindow = FindWindowW(L"TopLevelWindowForOverflowXamlIsland", nullptr) != nullptr;
+    const tray::OverflowChevronSelection sel = tray::SelectOverflowChevron(candidates, hasOverflowWindow);
+    if (sel.index < 0 || sel.index >= static_cast<int>(buttonElements.size())) {
+        Log(L"tray: overflow chevron ambiguous anchor=%d before=%d after=%d chevron=%d overflowWindow=%d", sel.anchor, sel.before, sel.after,
+            sel.chevronMatches, hasOverflowWindow);
         return {};
     }
-    return chevron;
+    if (!sel.anchor || sel.reason != tray::OverflowChevronReason::BeforeAnchor) {
+        Log(L"tray: overflow chevron selected reason=%s anchor=%d before=%d after=%d chevron=%d overflowWindow=%d", ChevronReasonName(sel.reason), sel.anchor,
+            sel.before, sel.after, sel.chevronMatches, hasOverflowWindow);
+    }
+    return buttonElements[static_cast<size_t>(sel.index)];
 }
 
 const wchar_t* RouteName(tray::Route route)

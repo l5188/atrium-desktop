@@ -46,16 +46,22 @@ float EaseOut3(float t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
 } // namespace
 
 // The flight layer over the whole screen: kept up between flights (its first frame is slow), and
-// letting clicks through while nothing flies.
+// letting clicks through while nothing flies. With stageNotFullscreen a pixel short of the screen's
+// bottom: a topmost window over the whole monitor reads to Windows as a full-screen app
+// (SHQueryUserNotificationState busy), which holds notifications back, and the apps that go quiet
+// then (Pulse's Ctrl Ctrl, #285), for as long as the layer is up.
 void StageManager::Launch()
 {
     const MONITORINFO mi = MonitorInfo();
+    RECT layer = mi.rcMonitor;
+    if (notFullscreen_)
+        --layer.bottom;
     KillTimer(flight_.Hwnd(), kFlightTimer);
     SetWindowRgn(flight_.Hwnd(), nullptr, FALSE);
     if (!flight_.Visible())
-        flight_.Show(mi.rcMonitor, false, POINT{mi.rcMonitor.left, mi.rcMonitor.top}, false);
+        flight_.Show(layer, false, POINT{mi.rcMonitor.left, mi.rcMonitor.top}, false);
     else
-        flight_.Move(mi.rcMonitor);
+        flight_.Move(layer);
     flight_.Invalidate();
     SyncWatchTimer(GetTickCount64());
 }
@@ -434,7 +440,12 @@ void StageManager::Watch()
     if (enabled_) {
         HWND fg = GetForegroundWindow();
         wchar_t cls[16] = {};
-        const bool atDesktop = fg && GetClassNameW(fg, cls, 16) && (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW"));
+        const bool rawDesktop = fg && GetClassNameW(fg, cls, 16) && (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW"));
+        if (!rawDesktop)
+            desktopFgMonitor_ = nullptr;
+        else if (!desktopFgMonitor_ || (anyButtonDown && !desktopStow_.buttonDown))
+            desktopFgMonitor_ = MonitorFromPoint(p, MONITOR_DEFAULTTONULL);
+        const bool atDesktop = rawDesktop && IsDesktopStowOnMonitor(monitor_, desktopFgMonitor_);
         // A window minimized on the stage goes to the strip even when nothing else told of it.
         if (NeedsAdopt(now) && AdoptMinimized())
             Rebuild();

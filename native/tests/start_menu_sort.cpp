@@ -1,7 +1,8 @@
 #include "ui/start_menu_sort.h"
 
+#include <gtest/gtest.h>
+
 #include <algorithm>
-#include <iostream>
 #include <ranges>
 #include <string>
 #include <utility>
@@ -10,16 +11,6 @@
 using namespace atrium;
 
 namespace {
-
-int g_failures = 0;
-
-void Require(bool condition, const char* message)
-{
-    if (!condition) {
-        std::cerr << "FAIL: " << message << '\n';
-        ++g_failures;
-    }
-}
 
 struct TestTile {
     std::wstring name;
@@ -39,9 +30,34 @@ std::wstring RowName(const std::vector<TestTile>& tiles, const TestRow& row)
     return row.folder >= 0 ? tiles[size_t(row.folder)].name : row.app.name;
 }
 
-void CheckLargeMixedSort()
+int IndexOfRow(const std::vector<TestTile>& tiles, const std::vector<TestRow>& rows, const std::wstring& targetName, int expectedFolder = -2,
+               const std::wstring& expectedId = L"")
 {
-    std::vector<TestTile> tiles = {
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].letter)
+            continue;
+        if (expectedFolder != -2 && rows[i].folder != expectedFolder)
+            continue;
+        if (!expectedId.empty() && rows[i].app.id != expectedId)
+            continue;
+        if (RowName(tiles, rows[i]) == targetName)
+            return int(i);
+    }
+    return -1;
+}
+
+TEST(StartMenuSortTest, IndexLetters)
+{
+    EXPECT_EQ(IndexLetter(L"  alpha"), L'A') << "leading whitespace skipped and lowercase uppercased";
+    EXPECT_EQ(IndexLetter(L"\uFF3Aebra"), L'Z') << "full-width Latin maps to ASCII uppercase";
+    EXPECT_EQ(IndexLetter(L"7-Zip"), L'#') << "digit maps to #";
+    EXPECT_EQ(IndexLetter(L""), L'#') << "empty name maps to #";
+    EXPECT_EQ(IndexLetter(L"\u5fae\u4fe1"), L'W') << "Chinese name maps to Pinyin initial";
+}
+
+TEST(StartMenuSortTest, LargeMixedSort)
+{
+    const std::vector<TestTile> tiles = {
         {L"7-Zip", true},
         {L"Alpha Tools", true},
         {L"App 3", true},
@@ -100,9 +116,9 @@ void CheckLargeMixedSort()
                 inHidden = true;
                 continue;
             }
-            Require(!inHidden, "no letter headings appear after hidden heading");
+            EXPECT_FALSE(inHidden) << "no letter headings appear after hidden heading";
             if (prevHeading)
-                Require(StartMenuLetterRank(prevHeading) < StartMenuLetterRank(row.letter), "letter headings are strictly ordered (# then A..Z)");
+                EXPECT_LT(StartMenuLetterRank(prevHeading), StartMenuLetterRank(row.letter)) << "letter headings are strictly ordered (# then A..Z)";
             prevHeading = row.letter;
             continue;
         }
@@ -113,72 +129,47 @@ void CheckLargeMixedSort()
             sortedItems.emplace_back(prevHeading, name);
     }
 
-    Require(sortedItems.size() == 83, "all 8 non-empty folders and 75 visible apps appear");
-    Require(hiddenNames == std::vector<std::wstring>{L"Hidden 2", L"Hidden 10"}, "hidden apps sort with natural digit order");
+    EXPECT_EQ(sortedItems.size(), 83u) << "all 8 non-empty folders and 75 visible apps appear";
+    EXPECT_EQ(hiddenNames, (std::vector<std::wstring>{L"Hidden 2", L"Hidden 10"})) << "hidden apps sort with natural digit order";
 
     for (size_t i = 1; i < sortedItems.size(); ++i) {
         const auto& [prevLetter, prevName] = sortedItems[i - 1];
         const auto& [curLetter, curName] = sortedItems[i];
         if (prevLetter != curLetter) {
-            Require(StartMenuLetterRank(prevLetter) < StartMenuLetterRank(curLetter), "letters strictly increase across groups");
+            EXPECT_LT(StartMenuLetterRank(prevLetter), StartMenuLetterRank(curLetter)) << "letters strictly increase across groups";
         } else {
-            Require(!CompareStartMenuAppNames(curName, prevName), "within-letter entries are non-decreasing under CompareStartMenuAppNames");
+            EXPECT_FALSE(CompareStartMenuAppNames(curName, prevName)) << "within-letter entries are non-decreasing under CompareStartMenuAppNames";
         }
     }
 
-    auto indexOf = [&](const std::wstring& targetName, int expectedFolder = -2, const std::wstring& expectedId = L"") {
-        for (size_t i = 0; i < rows.size(); ++i) {
-            if (rows[i].letter)
-                continue;
-            if (expectedFolder != -2 && rows[i].folder != expectedFolder)
-                continue;
-            if (!expectedId.empty() && rows[i].app.id != expectedId)
-                continue;
-            if (RowName(tiles, rows[i]) == targetName)
-                return int(i);
-        }
-        return -1;
-    };
+    const int i1p = IndexOfRow(tiles, rows, L"1Password");
+    const int i3d = IndexOfRow(tiles, rows, L"3D Viewer");
+    const int i7z = IndexOfRow(tiles, rows, L"7-Zip");
+    const int iApp1 = IndexOfRow(tiles, rows, L"App 1");
+    const int iApp2 = IndexOfRow(tiles, rows, L"App 2");
+    const int iApp3 = IndexOfRow(tiles, rows, L"App 3");
+    const int iApp10 = IndexOfRow(tiles, rows, L"App 10");
+    const int iApp20 = IndexOfRow(tiles, rows, L"app 20");
+    const int iAlpha = IndexOfRow(tiles, rows, L"Alpha Tools");
+    const int iArchive = IndexOfRow(tiles, rows, L"Archive");
+    const int iSharedFolder = IndexOfRow(tiles, rows, L"Shared Name", 4);
+    const int iSharedApp1 = IndexOfRow(tiles, rows, L"Shared Name", -1, L"shared_app_1");
+    const int iSharedApp2 = IndexOfRow(tiles, rows, L"Shared Name", -1, L"shared_app_2");
 
-    const int i1p = indexOf(L"1Password");
-    const int i3d = indexOf(L"3D Viewer");
-    const int i7z = indexOf(L"7-Zip");
-    const int iApp1 = indexOf(L"App 1");
-    const int iApp2 = indexOf(L"App 2");
-    const int iApp3 = indexOf(L"App 3");
-    const int iApp10 = indexOf(L"App 10");
-    const int iApp20 = indexOf(L"app 20");
-    const int iAlpha = indexOf(L"Alpha Tools");
-    const int iArchive = indexOf(L"Archive");
-    const int iSharedFolder = indexOf(L"Shared Name", 4);
-    const int iSharedApp1 = indexOf(L"Shared Name", -1, L"shared_app_1");
-    const int iSharedApp2 = indexOf(L"Shared Name", -1, L"shared_app_2");
-
-    Require(i1p >= 0 && i3d > i1p && i7z > i3d && iAlpha > i7z, "# group precedes A and sorts numerically");
-    Require(iAlpha < iApp1 && iApp1 < iApp2 && iApp2 < iApp3 && iApp3 < iApp10 && iApp10 < iApp20 && iApp20 < iArchive,
-            "mixed folders and apps under A sort naturally with digits as numbers");
-    Require(iSharedFolder >= 0 && iSharedFolder < iSharedApp1 && iSharedApp1 < iSharedApp2,
-            "stable_sort preserves relative order of folder and apps sharing a name");
-    Require(indexOf(L"NonFolderTile") == -1, "non-folder tiles are excluded from All apps folder rows");
-}
-
-void CheckIndexLetters()
-{
-    Require(IndexLetter(L"  alpha") == L'A', "leading whitespace skipped and lowercase uppercased");
-    Require(IndexLetter(L"\uFF3Aebra") == L'Z', "full-width Latin maps to ASCII uppercase");
-    Require(IndexLetter(L"7-Zip") == L'#', "digit maps to #");
-    Require(IndexLetter(L"") == L'#', "empty name maps to #");
-    Require(IndexLetter(L"\u5fae\u4fe1") == L'W', "Chinese name maps to Pinyin initial");
+    EXPECT_GE(i1p, 0) << "# group precedes A and sorts numerically";
+    EXPECT_GT(i3d, i1p) << "# group precedes A and sorts numerically";
+    EXPECT_GT(i7z, i3d) << "# group precedes A and sorts numerically";
+    EXPECT_GT(iAlpha, i7z) << "# group precedes A and sorts numerically";
+    EXPECT_LT(iAlpha, iApp1) << "mixed folders and apps under A sort naturally with digits as numbers";
+    EXPECT_LT(iApp1, iApp2) << "mixed folders and apps under A sort naturally with digits as numbers";
+    EXPECT_LT(iApp2, iApp3) << "mixed folders and apps under A sort naturally with digits as numbers";
+    EXPECT_LT(iApp3, iApp10) << "mixed folders and apps under A sort naturally with digits as numbers";
+    EXPECT_LT(iApp10, iApp20) << "mixed folders and apps under A sort naturally with digits as numbers";
+    EXPECT_LT(iApp20, iArchive) << "mixed folders and apps under A sort naturally with digits as numbers";
+    EXPECT_GE(iSharedFolder, 0) << "stable_sort preserves relative order of folder and apps sharing a name";
+    EXPECT_LT(iSharedFolder, iSharedApp1) << "stable_sort preserves relative order of folder and apps sharing a name";
+    EXPECT_LT(iSharedApp1, iSharedApp2) << "stable_sort preserves relative order of folder and apps sharing a name";
+    EXPECT_EQ(IndexOfRow(tiles, rows, L"NonFolderTile"), -1) << "non-folder tiles are excluded from All apps folder rows";
 }
 
 } // namespace
-
-int main()
-{
-    CheckIndexLetters();
-    CheckLargeMixedSort();
-    if (g_failures != 0)
-        return 1;
-    std::cout << "start menu sort checks passed\n";
-    return 0;
-}

@@ -55,6 +55,7 @@ struct BarScene {
     std::vector<SceneItem> extras; // Atrium logo (#start), overflow (#more), tray (#tray), status (#status), notifications (#notify)
     SystemStatus status;           // drawn by the #status entry
     bool statusIcons = false;      // as the Windows taskbar's three icons rather than the ring (statusStyle)
+    float statusPitch = 0;         // those icons' distance: the apps' plate and gap (px)
     // The input method entry (#ime): the foreground window's input (中/あ/가, a/A), fading in over
     // the glyph before it since imeMs (ClockMs).
     std::wstring imeGlyph, imePrevGlyph;
@@ -148,11 +149,9 @@ private:
     // shows it and a speaker or a sun takes the fan's place (StatusMotion).
     void DrawStatus(ID2D1DeviceContext2* d2d, const SystemStatus& st, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink, bool darkInk);
     // The same as the Windows taskbar shows it: the network, the speaker and the battery side by
-    // side in `r` (its height the icons'), redrawn in the bar's ink.
-    void DrawStatusIcons(ID2D1DeviceContext2* d2d, const SystemStatus& st, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink, bool darkInk);
+    // side, `pitch` apart about the centre of `r` (an icon's box), redrawn in the bar's ink.
+    void DrawStatusIcons(ID2D1DeviceContext2* d2d, const SystemStatus& st, D2D1_RECT_F r, float pitch, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink);
     void DrawStatusSpeakerIcon(ID2D1DeviceContext2* d2d, ID2D1Factory* factory, ID2D1StrokeStyle* round, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink, float l,
-                               float mid, float h, float stroke, const SystemStatus& st);
-    void DrawStatusBatteryIcon(ID2D1DeviceContext2* d2d, ID2D1Factory* factory, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink, bool darkInk, float bx0,
                                float mid, float h, float stroke, const SystemStatus& st);
     float MapX(float u) const; // base x -> displayed x under the magnification
 
@@ -187,20 +186,11 @@ private:
             winrt::com_ptr<ID2D1PathGeometry> path;
             float sweep = -1;
         };
-        struct BatteryEntry {
-            float h = 0, stroke = 0;
-            int pct = -1;
-            winrt::com_ptr<ID2D1PathGeometry> cut;
-            winrt::com_ptr<ID2D1PathGeometry> rest;
-            uint64_t lastUsed = 0;
-        };
         winrt::com_ptr<ID2D1Factory> factory;
         ArcEntry ringTrack, ringLevel;
         winrt::com_ptr<ID2D1PathGeometry> chargingBolt;
         winrt::com_ptr<ID2D1PathGeometry> speakerCone;
         winrt::com_ptr<ID2D1PathGeometry> speakerWave;
-        std::vector<BatteryEntry> batteryCharging;
-        uint64_t stamp = 0;
 
         void SyncFactory(ID2D1Factory* f)
         {
@@ -211,7 +201,6 @@ private:
             chargingBolt = nullptr;
             speakerCone = nullptr;
             speakerWave = nullptr;
-            batteryCharging.clear();
             factory.copy_from(f);
         }
     } statusGeo_;

@@ -26,5 +26,9 @@ constexpr UINT WM_ATRIUM_SERVER_READY = WM_APP + 22; // settings server pipe is 
 constexpr UINT WM_ATRIUM_AGENT_DRAG_OVER = WM_APP + 23;
 constexpr UINT WM_ATRIUM_AGENT_DRAG_LEAVE = WM_APP + 24;
 constexpr UINT WM_ATRIUM_AGENT_DROP_FILES = WM_APP + 25;
+// Posted by the pipe thread (pick-apps): Launchpad chooses apps for the settings app. wParam: the pick's
+// id (SettingsServer::FinishPick), lParam: for what (PickPurpose).
+constexpr UINT WM_ATRIUM_PICK_APPS = WM_APP + 26;
+enum class PickPurpose { MenuBar, Stage };
 
 } // namespace atrium

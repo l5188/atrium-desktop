@@ -2,6 +2,7 @@
 #include "log.h"
 #include "settings.h"
 
+#include <gtest/gtest.h>
 #include <windows.h>
 
 #include <cstdio>
@@ -16,17 +17,6 @@
 namespace {
 
 namespace fs = std::filesystem;
-
-int g_failures = 0;
-
-bool Require(bool condition, const char* message)
-{
-    if (condition)
-        return true;
-    std::fprintf(stderr, "FAIL: %s\n", message);
-    ++g_failures;
-    return false;
-}
 
 struct TempDir {
     fs::path path;
@@ -50,6 +40,40 @@ struct TempDir {
     TempDir& operator=(const TempDir&) = delete;
 };
 
+struct HandleGuard {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    explicit HandleGuard(HANDLE h = INVALID_HANDLE_VALUE) : handle(h) {}
+    ~HandleGuard()
+    {
+        if (handle != INVALID_HANDLE_VALUE && handle != nullptr)
+            CloseHandle(handle);
+    }
+    HandleGuard(const HandleGuard&) = delete;
+    HandleGuard& operator=(const HandleGuard&) = delete;
+};
+
+struct FileCloser {
+    FILE* file = nullptr;
+    explicit FileCloser(FILE* f = nullptr) : file(f) {}
+    ~FileCloser() { Close(); }
+    void Close()
+    {
+        if (file) {
+            std::fclose(file);
+            file = nullptr;
+        }
+    }
+    FileCloser(const FileCloser&) = delete;
+    FileCloser& operator=(const FileCloser&) = delete;
+};
+
+struct CrashHandlersGuard {
+    ~CrashHandlersGuard() { atrium::ShutdownCrashHandlers(); }
+    CrashHandlersGuard() = default;
+    CrashHandlersGuard(const CrashHandlersGuard&) = delete;
+    CrashHandlersGuard& operator=(const CrashHandlersGuard&) = delete;
+};
+
 std::string ReadBytes(const fs::path& path)
 {
     std::ifstream in(path, std::ios::binary);
@@ -60,15 +84,14 @@ std::string ReadBytes(const fs::path& path)
 
 bool WriteDummyDump(const fs::path& path, const FILETIME& writeTime)
 {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
+    const HandleGuard file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file.handle == INVALID_HANDLE_VALUE)
         return false;
     const char payload[] = "DUMMY";
     DWORD written = 0;
-    const BOOL okWrite = WriteFile(file, payload, 5, &written, nullptr);
-    const BOOL okTime = SetFileTime(file, &writeTime, &writeTime, &writeTime);
-    CloseHandle(file);
-    return okWrite && okTime;
+    const BOOL okWrite = WriteFile(file.handle, payload, 5, &written, nullptr);
+    const BOOL okTime = SetFileTime(file.handle, &writeTime, &writeTime, &writeTime);
+    return okWrite != FALSE && okTime != FALSE;
 }
 
 FILETIME FileTimeFromSeconds(uint64_t secondsOffset)
@@ -95,7 +118,7 @@ std::wstring MakeDumpName(unsigned index)
     return name;
 }
 
-void TestFormatCrashDumpName()
+TEST(CrashDumpTest, FormatCrashDumpName)
 {
     SYSTEMTIME st{};
     st.wYear = 2026;
@@ -104,40 +127,40 @@ void TestFormatCrashDumpName()
     st.wHour = 10;
     st.wMinute = 30;
     st.wSecond = 12;
-    Require(atrium::FormatCrashDumpName(st, 4242) == L"crash-20261126-103012-4242.dmp", "FormatCrashDumpName must format timestamp and pid");
+    EXPECT_EQ(atrium::FormatCrashDumpName(st, 4242), L"crash-20261126-103012-4242.dmp") << "FormatCrashDumpName must format timestamp and pid";
 }
 
-void TestExceptionCodeName()
+TEST(CrashDumpTest, ExceptionCodeName)
 {
-    Require(std::wstring(atrium::ExceptionCodeName(EXCEPTION_ACCESS_VIOLATION)) == L"ACCESS_VIOLATION", "access violation name");
-    Require(std::wstring(atrium::ExceptionCodeName(EXCEPTION_STACK_OVERFLOW)) == L"STACK_OVERFLOW", "stack overflow name");
-    Require(std::wstring(atrium::ExceptionCodeName(EXCEPTION_INT_DIVIDE_BY_ZERO)) == L"INT_DIVIDE_BY_ZERO", "int divide by zero name");
-    Require(std::wstring(atrium::ExceptionCodeName(0x40000015UL)) == L"FATAL_APP_EXIT", "fatal app exit name");
-    Require(std::wstring(atrium::ExceptionCodeName(0xE06D7363UL)) == L"CPP_EXCEPTION", "C++ exception name");
-    Require(std::wstring(atrium::ExceptionCodeName(0x12345678UL)) == L"UNKNOWN", "unknown exception code fallback");
+    EXPECT_EQ(std::wstring(atrium::ExceptionCodeName(EXCEPTION_ACCESS_VIOLATION)), L"ACCESS_VIOLATION") << "access violation name";
+    EXPECT_EQ(std::wstring(atrium::ExceptionCodeName(EXCEPTION_STACK_OVERFLOW)), L"STACK_OVERFLOW") << "stack overflow name";
+    EXPECT_EQ(std::wstring(atrium::ExceptionCodeName(EXCEPTION_INT_DIVIDE_BY_ZERO)), L"INT_DIVIDE_BY_ZERO") << "int divide by zero name";
+    EXPECT_EQ(std::wstring(atrium::ExceptionCodeName(0x40000015UL)), L"FATAL_APP_EXIT") << "fatal app exit name";
+    EXPECT_EQ(std::wstring(atrium::ExceptionCodeName(0xE06D7363UL)), L"CPP_EXCEPTION") << "C++ exception name";
+    EXPECT_EQ(std::wstring(atrium::ExceptionCodeName(0x12345678UL)), L"UNKNOWN") << "unknown exception code fallback";
 }
 
-void TestFormatFrameAddress()
+TEST(CrashDumpTest, FormatFrameAddress)
 {
     void* frame = nullptr;
     const USHORT captured = CaptureStackBackTrace(0, 1, &frame, nullptr);
-    Require(captured == 1 && frame != nullptr, "CaptureStackBackTrace must return a valid frame");
+    ASSERT_TRUE(captured == 1 && frame != nullptr) << "CaptureStackBackTrace must return a valid frame";
 
     wchar_t buf[256]{};
     const size_t len = atrium::FormatFrameAddress(frame, buf, std::size(buf));
     const std::wstring lower = ToLower(buf);
-    Require(len > 0 && lower.find(L".exe+0x") != std::wstring::npos, "FormatFrameAddress must format executable module + RVA");
+    EXPECT_TRUE(len > 0 && lower.find(L".exe+0x") != std::wstring::npos) << "FormatFrameAddress must format executable module + RVA";
 
     wchar_t zeroBuf[64]{};
     atrium::FormatFrameAddress(nullptr, zeroBuf, std::size(zeroBuf));
-    Require(std::wstring(zeroBuf) == L"0x0000000000000000", "FormatFrameAddress(nullptr) must fall back to hex address");
+    EXPECT_EQ(std::wstring(zeroBuf), L"0x0000000000000000") << "FormatFrameAddress(nullptr) must fall back to hex address";
 
     wchar_t tinyBuf[8]{};
     const size_t tinyLen = atrium::FormatFrameAddress(frame, tinyBuf, std::size(tinyBuf));
-    Require(tinyLen <= 7 && tinyBuf[7] == L'\0', "FormatFrameAddress must respect small buffer capacity");
+    EXPECT_TRUE(tinyLen <= 7 && tinyBuf[7] == L'\0') << "FormatFrameAddress must respect small buffer capacity";
 }
 
-void TestFormatCrashSummary()
+TEST(CrashDumpTest, FormatCrashSummary)
 {
     SYSTEMTIME st{};
     st.wYear = 2026;
@@ -166,39 +189,39 @@ void TestFormatCrashSummary()
     wchar_t summary[2048]{};
     const size_t len = atrium::FormatCrashSummary(summary, std::size(summary), st, 4242, 88, L"unhandled-exception", &record, frames, 2, okDump);
     const std::wstring text(summary, len);
-    Require(text.find(L"2026-11-26 10:30:12.345 [88] crash: unhandled-exception pid=4242 tid=88") != std::wstring::npos, "summary header");
-    Require(text.find(L"code=0xC0000005 (ACCESS_VIOLATION, read 0x18)") != std::wstring::npos, "summary access violation details");
-    Require(text.find(L"crash: handler-stack:") != std::wstring::npos && text.find(L" <- ") != std::wstring::npos, "summary stack frames");
-    Require(text.find(L"crash: minidump C:\\Logs\\crash-20261126-103012-4242.dmp (12345 bytes)") != std::wstring::npos, "summary minidump line");
+    EXPECT_NE(text.find(L"2026-11-26 10:30:12.345 [88] crash: unhandled-exception pid=4242 tid=88"), std::wstring::npos) << "summary header";
+    EXPECT_NE(text.find(L"code=0xC0000005 (ACCESS_VIOLATION, read 0x18)"), std::wstring::npos) << "summary access violation details";
+    EXPECT_TRUE(text.find(L"crash: handler-stack:") != std::wstring::npos && text.find(L" <- ") != std::wstring::npos) << "summary stack frames";
+    EXPECT_NE(text.find(L"crash: minidump C:\\Logs\\crash-20261126-103012-4242.dmp (12345 bytes)"), std::wstring::npos) << "summary minidump line";
 
     atrium::CrashDumpResult failedDump;
     failedDump.wroteDump = false;
     failedDump.error = 5;
     const size_t failLen = atrium::FormatCrashSummary(summary, std::size(summary), st, 4242, 88, L"std-terminate", &record, frames, 1, failedDump);
     const std::wstring failText(summary, failLen);
-    Require(failText.find(L"crash: minidump failed (err=5)") != std::wstring::npos, "summary failed minidump line");
+    EXPECT_NE(failText.find(L"crash: minidump failed (err=5)"), std::wstring::npos) << "summary failed minidump line";
 }
 
-void TestWriteAndPruneCrashDump()
+TEST(CrashDumpTest, WriteAndPruneCrashDump)
 {
     TempDir dir(L"AtriumCrashTest-");
-    Require(fs::exists(dir.path), "TempDir must exist");
+    ASSERT_TRUE(fs::exists(dir.path)) << "TempDir must exist";
 
     for (unsigned i = 1; i <= 40; ++i)
-        Require(WriteDummyDump(dir.path / MakeDumpName(i), FileTimeFromSeconds(static_cast<uint64_t>(i) * 10)), "seed dummy dump");
+        ASSERT_TRUE(WriteDummyDump(dir.path / MakeDumpName(i), FileTimeFromSeconds(static_cast<uint64_t>(i) * 10))) << "seed dummy dump";
 
-    Require(WriteDummyDump(dir.path / L"crash-unrelated.dmp", FileTimeFromSeconds(1)), "seed crash-unrelated.dmp");
-    Require(WriteDummyDump(dir.path / L"core.log", FileTimeFromSeconds(1)), "seed unrelated core.log");
-    Require(WriteDummyDump(dir.path / L"unrelated.dmp", FileTimeFromSeconds(1)), "seed unrelated .dmp");
+    ASSERT_TRUE(WriteDummyDump(dir.path / L"crash-unrelated.dmp", FileTimeFromSeconds(1))) << "seed crash-unrelated.dmp";
+    ASSERT_TRUE(WriteDummyDump(dir.path / L"core.log", FileTimeFromSeconds(1))) << "seed unrelated core.log";
+    ASSERT_TRUE(WriteDummyDump(dir.path / L"unrelated.dmp", FileTimeFromSeconds(1))) << "seed unrelated .dmp";
 
-    Require(atrium::PruneCrashDumps(dir.path.c_str(), 5) == 35, "PruneCrashDumps must remove 35 oldest of 40 crash dumps");
-    Require(!fs::exists(dir.path / MakeDumpName(1)) && !fs::exists(dir.path / MakeDumpName(35)), "oldest 35 dumps must be gone");
-    Require(fs::exists(dir.path / MakeDumpName(36)) && fs::exists(dir.path / MakeDumpName(40)), "newest 5 dumps must remain");
+    EXPECT_EQ(atrium::PruneCrashDumps(dir.path.c_str(), 5), 35U) << "PruneCrashDumps must remove 35 oldest of 40 crash dumps";
+    EXPECT_TRUE(!fs::exists(dir.path / MakeDumpName(1)) && !fs::exists(dir.path / MakeDumpName(35))) << "oldest 35 dumps must be gone";
+    EXPECT_TRUE(fs::exists(dir.path / MakeDumpName(36)) && fs::exists(dir.path / MakeDumpName(40))) << "newest 5 dumps must remain";
 
     const atrium::CrashDumpResult badSubdir = atrium::WriteCrashDump(dir.path.c_str(), L"sub\\bad.dmp", GetCurrentThreadId(), nullptr, 5);
     const atrium::CrashDumpResult badTraversal = atrium::WriteCrashDump(dir.path.c_str(), L"../bad.dmp", GetCurrentThreadId(), nullptr, 5);
-    Require(!badSubdir.wroteDump && badSubdir.error == ERROR_INVALID_PARAMETER, "WriteCrashDump must reject path separators");
-    Require(!badTraversal.wroteDump && badTraversal.error == ERROR_INVALID_PARAMETER, "WriteCrashDump must reject parent traversal");
+    EXPECT_TRUE(!badSubdir.wroteDump && badSubdir.error == ERROR_INVALID_PARAMETER) << "WriteCrashDump must reject path separators";
+    EXPECT_TRUE(!badTraversal.wroteDump && badTraversal.error == ERROR_INVALID_PARAMETER) << "WriteCrashDump must reject parent traversal";
 
     CONTEXT context{};
     RtlCaptureContext(&context);
@@ -214,81 +237,80 @@ void TestWriteAndPruneCrashDump()
 
     const std::wstring newName = MakeDumpName(41);
     const atrium::CrashDumpResult result = atrium::WriteCrashDump(dir.path.c_str(), newName.c_str(), GetCurrentThreadId(), &exceptionPointers, 5);
-    Require(result.wroteDump && result.error == 0 && result.bytes >= 4, "WriteCrashDump must write a non-empty minidump");
+    EXPECT_TRUE(result.wroteDump && result.error == 0 && result.bytes >= 4) << "WriteCrashDump must write a non-empty minidump";
 
     const atrium::CrashDumpResult clobber = atrium::WriteCrashDump(dir.path.c_str(), newName.c_str(), GetCurrentThreadId(), &exceptionPointers, 5);
-    Require(!clobber.wroteDump && clobber.error == ERROR_FILE_EXISTS, "WriteCrashDump must refuse to overwrite existing dump");
+    EXPECT_TRUE(!clobber.wroteDump && clobber.error == ERROR_FILE_EXISTS) << "WriteCrashDump must refuse to overwrite existing dump";
 
     const fs::path dumpPath = dir.path / newName;
     const std::string bytes = ReadBytes(dumpPath);
-    Require(bytes.starts_with("MDMP"), "minidump must start with MDMP header");
-    Require(!fs::exists(dir.path / MakeDumpName(36)) && fs::exists(dir.path / MakeDumpName(37)) && fs::exists(dumpPath),
-            "newest 5 crash dumps must remain after new dump");
+    EXPECT_TRUE(bytes.starts_with("MDMP")) << "minidump must start with MDMP header";
+    EXPECT_TRUE(!fs::exists(dir.path / MakeDumpName(36)) && fs::exists(dir.path / MakeDumpName(37)) && fs::exists(dumpPath))
+        << "newest 5 crash dumps must remain after new dump";
 
     const std::wstring nameA = MakeDumpName(42);
     const std::wstring nameB = MakeDumpName(43);
     atrium::CrashDumpResult resA;
     atrium::CrashDumpResult resB;
-    std::thread t1([&dir, &nameA, &resA] { resA = atrium::WriteCrashDump(dir.path.c_str(), nameA.c_str(), GetCurrentThreadId(), nullptr, 5); });
-    std::thread t2([&dir, &nameB, &resB] { resB = atrium::WriteCrashDump(dir.path.c_str(), nameB.c_str(), GetCurrentThreadId(), nullptr, 5); });
-    t1.join();
-    t2.join();
-    Require((resA.wroteDump || resB.wroteDump) && (resA.wroteDump || resA.error == ERROR_BUSY) && (resB.wroteDump || resB.error == ERROR_BUSY),
-            "concurrent WriteCrashDump must serialize cleanly");
+    {
+        std::jthread t1([&dir, &nameA, &resA] { resA = atrium::WriteCrashDump(dir.path.c_str(), nameA.c_str(), GetCurrentThreadId(), nullptr, 5); });
+        std::jthread t2([&dir, &nameB, &resB] { resB = atrium::WriteCrashDump(dir.path.c_str(), nameB.c_str(), GetCurrentThreadId(), nullptr, 5); });
+    }
+    EXPECT_TRUE((resA.wroteDump || resB.wroteDump) && (resA.wroteDump || resA.error == ERROR_BUSY) && (resB.wroteDump || resB.error == ERROR_BUSY))
+        << "concurrent WriteCrashDump must serialize cleanly";
 
     const std::wstring seqName = MakeDumpName(44);
     const atrium::CrashDumpResult seqRes = atrium::WriteCrashDump(dir.path.c_str(), seqName.c_str(), GetCurrentThreadId(), nullptr, 5);
-    Require(seqRes.wroteDump && seqRes.error == 0, "WriteCrashDump slot must recover cleanly after concurrent calls");
+    EXPECT_TRUE(seqRes.wroteDump && seqRes.error == 0) << "WriteCrashDump slot must recover cleanly after concurrent calls";
 
-    Require(atrium::PruneCrashDumps(dir.path.c_str(), 0) >= 1, "PruneCrashDumps(0) must remove all valid crash dumps");
-    Require(!fs::exists(dir.path / seqName) && fs::exists(dir.path / L"crash-unrelated.dmp") && fs::exists(dir.path / L"core.log") &&
-                fs::exists(dir.path / L"unrelated.dmp"),
-            "unrelated files must remain untouched");
+    EXPECT_GE(atrium::PruneCrashDumps(dir.path.c_str(), 0), 1U) << "PruneCrashDumps(0) must remove all valid crash dumps";
+    EXPECT_TRUE(!fs::exists(dir.path / seqName) && fs::exists(dir.path / L"crash-unrelated.dmp") && fs::exists(dir.path / L"core.log") &&
+                fs::exists(dir.path / L"unrelated.dmp"))
+        << "unrelated files must remain untouched";
 }
 
-void TestInstallAndShutdownCrashHandlers()
+TEST(CrashDumpTest, InstallAndShutdownCrashHandlers)
 {
+    CrashHandlersGuard guard;
     atrium::InstallCrashHandlers(nullptr);
     atrium::ShutdownCrashHandlers();
-    std::thread t1([] {
-        for (int i = 0; i < 4; ++i)
-            atrium::InstallCrashHandlers(nullptr);
-    });
-    std::thread t2([] {
-        for (int i = 0; i < 4; ++i)
-            atrium::ShutdownCrashHandlers();
-    });
-    t1.join();
-    t2.join();
+    {
+        std::jthread t1([] {
+            for (int i = 0; i < 4; ++i)
+                atrium::InstallCrashHandlers(nullptr);
+        });
+        std::jthread t2([] {
+            for (int i = 0; i < 4; ++i)
+                atrium::ShutdownCrashHandlers();
+        });
+    }
     atrium::ShutdownCrashHandlers();
 }
 
-void TestAppendEmergencyLogWhileOpen()
+TEST(CrashDumpTest, AppendEmergencyLogWhileOpen)
 {
     TempDir dir(L"AtriumLogAppend-");
     const fs::path logPath = dir.path / L"core.log";
 
-    FILE* writer = _wfsopen(logPath.c_str(), L"a, ccs=UTF-8", _SH_DENYNO);
-    Require(writer != nullptr, "open simulated core.log writer");
-    if (!writer)
-        return;
-    fputws(L"2026-11-26 10:30:00.000 [1] core: starting\n", writer);
-    fflush(writer);
+    FileCloser writer(_wfsopen(logPath.c_str(), L"a, ccs=UTF-8", _SH_DENYNO));
+    ASSERT_NE(writer.file, nullptr) << "open simulated core.log writer";
+    fputws(L"2026-11-26 10:30:00.000 [1] core: starting\n", writer.file);
+    fflush(writer.file);
 
     const std::wstring longLine = L"2026-11-26 10:30:12.000 [1] crash: \u5d29\u6e83\u6d4b\u8bd5 " + std::wstring(1200, L'x') + L" tail\n";
     const bool appended = atrium::AppendEmergencyLogLine(logPath.c_str(), longLine.c_str());
-    fclose(writer);
-    Require(appended, "AppendEmergencyLogLine must succeed across chunks while Writer holds _SH_DENYNO handle");
+    writer.Close();
+    EXPECT_TRUE(appended) << "AppendEmergencyLogLine must succeed across chunks while Writer holds _SH_DENYNO handle";
 
     const std::string bytes = ReadBytes(logPath);
-    Require(bytes.find("core: starting") != std::string::npos, "initial log line preserved");
-    Require(bytes.find("crash: \xE5\xB4\xA9\xE6\xBA\x83\xE6\xB5\x8B\xE8\xAF\x95 ") != std::string::npos && bytes.find(" tail\n") != std::string::npos,
-            "multi-chunk emergency UTF-8 line appended cleanly");
+    EXPECT_NE(bytes.find("core: starting"), std::string::npos) << "initial log line preserved";
+    EXPECT_TRUE(bytes.find("crash: \xE5\xB4\xA9\xE6\xBA\x83\xE6\xB5\x8B\xE8\xAF\x95 ") != std::string::npos && bytes.find(" tail\n") != std::string::npos)
+        << "multi-chunk emergency UTF-8 line appended cleanly";
 }
 
-void TestFlushLog()
+TEST(CrashDumpTest, FlushLog)
 {
-    Require(atrium::FlushLog(100), "FlushLog before first Log() must succeed with nothing pending");
+    EXPECT_TRUE(atrium::FlushLog(100)) << "FlushLog before first Log() must succeed with nothing pending";
     const std::wstring marker = L"crash_dump_test_flush_" + std::to_wstring(GetCurrentProcessId());
     const std::wstring workerMarker = L"crash_dump_test_worker_" + std::to_wstring(GetCurrentProcessId());
     const std::wstring emergencyMarker = L"crash_dump_test_emergency_" + std::to_wstring(GetCurrentProcessId());
@@ -298,41 +320,28 @@ void TestFlushLog()
     std::error_code ec;
     fs::create_directories(logsDir, ec);
     const fs::path coreLogPath = logsDir / L"core.log";
-    std::thread logger([&workerMarker] {
-        for (int i = 0; i < 10; ++i)
-            atrium::Log(L"%s_%d", workerMarker.c_str(), i);
-    });
-    const std::wstring emergencyLine = L"2026-11-26 10:30:12.000 [1] crash: " + emergencyMarker + L"\n";
-    Require(atrium::AppendEmergencyLogLine(coreLogPath.c_str(), emergencyLine.c_str()), "concurrent emergency append must succeed");
-    logger.join();
-    Require(atrium::FlushLog(2000), "FlushLog must flush queued log entries within timeout");
+    bool emergencyAppended = false;
+    {
+        std::jthread logger([&workerMarker] {
+            for (int i = 0; i < 10; ++i)
+                atrium::Log(L"%s_%d", workerMarker.c_str(), i);
+        });
+        const std::wstring emergencyLine = L"2026-11-26 10:30:12.000 [1] crash: " + emergencyMarker + L"\n";
+        emergencyAppended = atrium::AppendEmergencyLogLine(coreLogPath.c_str(), emergencyLine.c_str());
+    }
+    EXPECT_TRUE(emergencyAppended) << "concurrent emergency append must succeed";
+    EXPECT_TRUE(atrium::FlushLog(2000)) << "FlushLog must flush queued log entries within timeout";
 
     const std::string narrowMarker = "crash_dump_test_flush_" + std::to_string(GetCurrentProcessId());
     const std::string narrowWorkerMarker = "crash_dump_test_worker_" + std::to_string(GetCurrentProcessId()) + "_9";
     const std::string narrowEmergency = "crash_dump_test_emergency_" + std::to_string(GetCurrentProcessId());
     const std::string logBytes = ReadBytes(coreLogPath);
-    Require(logBytes.find(narrowMarker) != std::string::npos && logBytes.find(narrowWorkerMarker) != std::string::npos &&
-                logBytes.find(narrowEmergency) != std::string::npos,
-            "flushed and emergency log markers must be visible on disk");
+    EXPECT_TRUE(logBytes.find(narrowMarker) != std::string::npos && logBytes.find(narrowWorkerMarker) != std::string::npos &&
+                logBytes.find(narrowEmergency) != std::string::npos)
+        << "flushed and emergency log markers must be visible on disk";
 
     atrium::ShutdownLog();
-    Require(!atrium::FlushLog(100), "FlushLog after ShutdownLog must return false");
+    EXPECT_FALSE(atrium::FlushLog(100)) << "FlushLog after ShutdownLog must return false";
 }
 
 } // namespace
-
-int main()
-{
-    TestFormatCrashDumpName();
-    TestExceptionCodeName();
-    TestFormatFrameAddress();
-    TestFormatCrashSummary();
-    TestWriteAndPruneCrashDump();
-    TestInstallAndShutdownCrashHandlers();
-    TestAppendEmergencyLogWhileOpen();
-    TestFlushLog();
-    if (g_failures > 0)
-        return 1;
-    std::printf("crash dump: all checks passed\n");
-    return 0;
-}

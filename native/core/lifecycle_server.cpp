@@ -2,6 +2,7 @@
 
 #include "host_messages.h"
 #include "log.h"
+#include "shell/pipe_io.h"
 #include "win32_path.h"
 
 #include <sddl.h>
@@ -77,77 +78,6 @@ struct ScopedEvent {
     ScopedEvent& operator=(const ScopedEvent&) = delete;
 };
 
-struct PipeDisconnectGuard {
-    HANDLE pipe;
-    explicit PipeDisconnectGuard(HANDLE p) : pipe(p) {}
-    ~PipeDisconnectGuard() { DisconnectNamedPipe(pipe); }
-    PipeDisconnectGuard(const PipeDisconnectGuard&) = delete;
-    PipeDisconnectGuard& operator=(const PipeDisconnectGuard&) = delete;
-};
-
-bool WaitOverlapped(HANDLE pipe, OVERLAPPED& ov, HANDLE quit, DWORD& bytes, DWORD& error)
-{
-    HANDLE hs[] = {ov.hEvent, quit};
-    if (WaitForMultipleObjects(2, hs, FALSE, INFINITE) != WAIT_OBJECT_0) {
-        CancelIoEx(pipe, &ov);
-        GetOverlappedResult(pipe, &ov, &bytes, TRUE);
-        error = ERROR_OPERATION_ABORTED;
-        return false;
-    }
-    error = GetOverlappedResult(pipe, &ov, &bytes, FALSE) ? ERROR_SUCCESS : GetLastError();
-    return error == ERROR_SUCCESS || error == ERROR_MORE_DATA;
-}
-
-bool ConnectPipe(HANDLE pipe, OVERLAPPED& ov, HANDLE quit)
-{
-    if (ConnectNamedPipe(pipe, &ov))
-        return true;
-    DWORD bytes = 0;
-    DWORD error = GetLastError();
-    if (error == ERROR_IO_PENDING)
-        return WaitOverlapped(pipe, ov, quit, bytes, error);
-    return error == ERROR_PIPE_CONNECTED || error == ERROR_SUCCESS;
-}
-
-bool ReadPipeMessage(HANDLE pipe, OVERLAPPED& ov, HANDLE quit, std::string& buffer, std::string& message)
-{
-    message.clear();
-    DWORD error = 0;
-    do {
-        ResetEvent(ov.hEvent);
-        DWORD bytes = 0;
-        if (!ReadFile(pipe, buffer.data(), kBuffer, &bytes, &ov)) {
-            error = GetLastError();
-            if (error == ERROR_IO_PENDING) {
-                if (!WaitOverlapped(pipe, ov, quit, bytes, error))
-                    return false;
-            } else if (error != ERROR_MORE_DATA) {
-                return false;
-            }
-        } else {
-            error = ERROR_SUCCESS;
-        }
-        message.append(buffer.data(), bytes);
-    } while (error == ERROR_MORE_DATA && message.size() < kMaxMessageBytes);
-    if (error == ERROR_MORE_DATA) {
-        Log(L"lifecycle: request exceeded 1 MB, disconnecting");
-        return false;
-    }
-    return !message.empty();
-}
-
-bool WritePipeMessage(HANDLE pipe, OVERLAPPED& ov, HANDLE quit, const std::string& reply)
-{
-    ResetEvent(ov.hEvent);
-    DWORD bytes = 0;
-    if (!WriteFile(pipe, reply.data(), DWORD(reply.size()), &bytes, &ov)) {
-        DWORD error = GetLastError();
-        if (error != ERROR_IO_PENDING || !WaitOverlapped(pipe, ov, quit, bytes, error))
-            return false;
-    }
-    return bytes == reply.size();
-}
-
 DWORD RemainingMs(ULONGLONG deadlineMs)
 {
     const ULONGLONG now = GetTickCount64();
@@ -155,50 +85,6 @@ DWORD RemainingMs(ULONGLONG deadlineMs)
         return 0;
     const ULONGLONG diff = deadlineMs - now;
     return diff > MAXDWORD ? MAXDWORD : static_cast<DWORD>(diff);
-}
-
-void DrainPipeClient(HANDLE pipe, OVERLAPPED& ov, HANDLE quit, DWORD timeoutMs)
-{
-    const ULONGLONG deadlineMs = GetTickCount64() + timeoutMs;
-    char drain[64]{};
-    for (;;) {
-        const DWORD remaining = RemainingMs(deadlineMs);
-        if (remaining == 0)
-            return;
-        ResetEvent(ov.hEvent);
-        DWORD bytes = 0;
-        if (ReadFile(pipe, drain, sizeof(drain), &bytes, &ov))
-            continue;
-        const DWORD error = GetLastError();
-        if (error == ERROR_MORE_DATA)
-            continue;
-        if (error != ERROR_IO_PENDING)
-            return;
-        HANDLE hs[] = {ov.hEvent, quit};
-        if (WaitForMultipleObjects(2, hs, FALSE, remaining) != WAIT_OBJECT_0) {
-            CancelIoEx(pipe, &ov);
-            GetOverlappedResult(pipe, &ov, &bytes, TRUE);
-            return;
-        }
-        if (!GetOverlappedResult(pipe, &ov, &bytes, FALSE)) {
-            if (GetLastError() == ERROR_MORE_DATA)
-                continue;
-            return;
-        }
-    }
-}
-
-bool WaitClientOverlapped(HANDLE pipe, OVERLAPPED& ov, ULONGLONG deadlineMs, DWORD& bytes, DWORD& error)
-{
-    const DWORD remaining = RemainingMs(deadlineMs);
-    if (remaining == 0 || WaitForSingleObject(ov.hEvent, remaining) != WAIT_OBJECT_0) {
-        CancelIoEx(pipe, &ov);
-        GetOverlappedResult(pipe, &ov, &bytes, TRUE);
-        error = ERROR_TIMEOUT;
-        return false;
-    }
-    error = GetOverlappedResult(pipe, &ov, &bytes, FALSE) ? ERROR_SUCCESS : GetLastError();
-    return error == ERROR_SUCCESS || error == ERROR_MORE_DATA;
 }
 
 std::wstring FileBaseName(const std::wstring& path)
@@ -360,21 +246,42 @@ void LifecycleServer::Run()
         winrt::uninit_apartment();
         return;
     }
+    ScopedEvent connectEvent;
+    if (!connectEvent.handle) {
+        Log(L"lifecycle: could not create connect event (%lu)", GetLastError());
+        winrt::uninit_apartment();
+        return;
+    }
+    HANDLE pipe = INVALID_HANDLE_VALUE;
     while (WaitForSingleObject(quit_, 0) == WAIT_TIMEOUT) {
-        // First instance only: another process cannot pre-create our pipe name.
-        HANDLE pipe =
-            CreateNamedPipeW(pipeName_.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, kBuffer, kBuffer, 0, security.Get());
         if (pipe == INVALID_HANDLE_VALUE) {
-            Log(L"lifecycle: CreateNamedPipeW failed (%lu)", GetLastError());
-            if (WaitForSingleObject(quit_, 2000) != WAIT_TIMEOUT)
-                break;
+            // First instance only: another process cannot pre-create our pipe name.
+            pipe = CreateNamedPipeW(pipeName_.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, kBuffer, kBuffer, 0, security.Get());
+            if (pipe == INVALID_HANDLE_VALUE) {
+                Log(L"lifecycle: CreateNamedPipeW failed (%lu)", GetLastError());
+                if (WaitForSingleObject(quit_, 2000) != WAIT_TIMEOUT)
+                    break;
+                continue;
+            }
+            ready_ = true;
+        }
+        OVERLAPPED ov{};
+        ov.hEvent = connectEvent.handle;
+        const PipeConnectResult conn = ConnectPipeOverlapped(pipe, ov, quit_);
+        if (conn == PipeConnectResult::Cancelled)
+            break;
+        if (conn == PipeConnectResult::ClientClosedEarly)
+            continue;
+        if (conn == PipeConnectResult::Error) {
+            CloseHandle(pipe);
+            pipe = INVALID_HANDLE_VALUE;
             continue;
         }
-        ready_ = true;
         Serve(pipe);
-        CloseHandle(pipe);
     }
+    if (pipe != INVALID_HANDLE_VALUE)
+        CloseHandle(pipe);
     winrt::uninit_apartment();
 }
 
@@ -397,26 +304,28 @@ bool LifecycleServer::VerifyClientUser(HANDLE pipe) const
 
 void LifecycleServer::Serve(HANDLE pipe)
 {
+    PipeDisconnectGuard disconnect{pipe};
     ScopedEvent event;
     if (!event.handle)
         return;
     OVERLAPPED ov{};
     ov.hEvent = event.handle;
-    if (!ConnectPipe(pipe, ov, quit_))
-        return;
-    PipeDisconnectGuard disconnect{pipe};
 
-    std::string buffer(kBuffer, '\0');
     std::string message;
-    if (!ReadPipeMessage(pipe, ov, quit_, buffer, message))
+    bool disconnected = false;
+    DWORD lastErr = ERROR_SUCCESS;
+    if (!ReadPipeMessageOverlappedTimed(pipe, ov, quit_, INFINITE, kBuffer, kMaxMessageBytes, message, disconnected, &lastErr)) {
+        if (lastErr == ERROR_INSUFFICIENT_BUFFER)
+            Log(L"lifecycle: request exceeded 1 MB, disconnecting");
         return;
+    }
     if (!VerifyClientUser(pipe)) {
         Log(L"lifecycle: rejected client with mismatched or unknown user SID");
         return;
     }
     const std::string reply = Handle(message);
-    if (WritePipeMessage(pipe, ov, quit_, reply))
-        DrainPipeClient(pipe, ov, quit_, kDrainTimeoutMs);
+    if (WritePipeMessageOverlappedTimed(pipe, ov, quit_, INFINITE, kMaxMessageBytes, reply))
+        DrainPipeClientOverlapped(pipe, ov, quit_, kDrainTimeoutMs);
 }
 
 std::string LifecycleServer::Handle(const std::string& request)
@@ -500,52 +409,18 @@ bool SendLifecycleCommand(const std::wstring& cmd, const std::wstring& page, Lif
 
     OVERLAPPED ov{};
     ov.hEvent = event.handle;
-    if (RemainingMs(deadlineMs) == 0) {
-        CloseHandle(pipe);
-        return false;
-    }
-    DWORD written = 0;
-    if (!WriteFile(pipe, payload.data(), DWORD(payload.size()), &written, &ov)) {
-        DWORD err = GetLastError();
-        if (err != ERROR_IO_PENDING || !WaitClientOverlapped(pipe, ov, deadlineMs, written, err)) {
-            CloseHandle(pipe);
-            return false;
-        }
-    }
-    if (written != payload.size()) {
+    const DWORD writeTimeout = RemainingMs(deadlineMs);
+    if (writeTimeout == 0 || !WritePipeMessageOverlappedTimed(pipe, ov, nullptr, writeTimeout, kMaxMessageBytes, payload)) {
         CloseHandle(pipe);
         return false;
     }
 
+    const DWORD readTimeout = RemainingMs(deadlineMs);
     std::string reply;
-    std::string chunk(kBuffer, '\0');
-    for (;;) {
-        if (RemainingMs(deadlineMs) == 0) {
-            CloseHandle(pipe);
-            return false;
-        }
-        ResetEvent(ov.hEvent);
-        DWORD read = 0;
-        DWORD err = ERROR_SUCCESS;
-        if (!ReadFile(pipe, chunk.data(), DWORD(chunk.size()), &read, &ov)) {
-            err = GetLastError();
-            if (err == ERROR_IO_PENDING) {
-                if (!WaitClientOverlapped(pipe, ov, deadlineMs, read, err)) {
-                    CloseHandle(pipe);
-                    return false;
-                }
-            } else if (err != ERROR_MORE_DATA) {
-                CloseHandle(pipe);
-                return false;
-            }
-        }
-        reply.append(chunk.data(), read);
-        if (reply.size() > kMaxMessageBytes) {
-            CloseHandle(pipe);
-            return false;
-        }
-        if (err != ERROR_MORE_DATA)
-            break;
+    bool disconnected = false;
+    if (readTimeout == 0 || !ReadPipeMessageOverlappedTimed(pipe, ov, nullptr, readTimeout, kBuffer, kMaxMessageBytes, reply, disconnected)) {
+        CloseHandle(pipe);
+        return false;
     }
     CloseHandle(pipe);
 

@@ -1,12 +1,13 @@
 // Verifies BuildWindowPictureFromBgra and Smaller match the legacy Shrink+Finish algorithm byte-for-byte.
 #include "ui/window_snapshot.h"
 
+#include <gtest/gtest.h>
+
 #include <windows.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <memory>
 #include <vector>
 
@@ -18,6 +19,18 @@ using atrium::kPicturePad;
 using atrium::Smaller;
 using atrium::SoftShadow;
 using atrium::WindowPicture;
+
+struct NotifyWindowGuard {
+    HWND hwnd = nullptr;
+    explicit NotifyWindowGuard(HWND w) : hwnd(w) {}
+    NotifyWindowGuard(const NotifyWindowGuard&) = delete;
+    NotifyWindowGuard& operator=(const NotifyWindowGuard&) = delete;
+    ~NotifyWindowGuard()
+    {
+        if (hwnd)
+            DestroyWindow(hwnd);
+    }
+};
 
 float LegacyRoundedCoverage(int x, int y, int w, int h, float r)
 {
@@ -103,30 +116,29 @@ std::vector<uint8_t> MakePatternBgra(int w, int h, int stride)
     return buf;
 }
 
-bool Check(bool cond, const char* msg)
+void ExpectMatch(const WindowPicture& actual, const WindowPicture& ref, const char* label)
 {
-    if (!cond) {
-        std::fprintf(stderr, "FAIL: %s\n", msg);
-        return false;
-    }
-    return true;
+    EXPECT_TRUE(actual.ok) << label;
+    EXPECT_TRUE(ref.ok) << label;
+    EXPECT_EQ(actual.width, ref.width) << label;
+    EXPECT_EQ(actual.height, ref.height) << label;
+    EXPECT_EQ(actual.image.width, ref.image.width) << label;
+    EXPECT_EQ(actual.image.height, ref.image.height) << label;
+    EXPECT_EQ(actual.image.Bytes(), ref.image.Bytes()) << label;
+    EXPECT_EQ(actual.shadow.width, ref.shadow.width) << label;
+    EXPECT_EQ(actual.shadow.height, ref.shadow.height) << label;
+    EXPECT_EQ(actual.shadow.Bytes(), ref.shadow.Bytes()) << label;
 }
 
-bool CheckMatch(const WindowPicture& actual, const WindowPicture& ref, const char* label)
+bool ExpectPixelRgba(const IconImage& img, int x, int y, uint8_t eb, uint8_t eg, uint8_t er, uint8_t ea, const char* label)
 {
-    if (!Check(actual.ok && ref.ok, label))
-        return false;
-    if (!Check(actual.width == ref.width && actual.height == ref.height, label))
-        return false;
-    if (!Check(actual.image.width == ref.image.width && actual.image.height == ref.image.height, label))
-        return false;
-    if (!Check(actual.image.Bytes() == ref.image.Bytes(), label))
-        return false;
-    if (!Check(actual.shadow.width == ref.shadow.width && actual.shadow.height == ref.shadow.height, label))
-        return false;
-    if (!Check(actual.shadow.Bytes() == ref.shadow.Bytes(), label))
-        return false;
-    return true;
+    const uint8_t* p = img.Data() + (size_t(y) * img.width + size_t(x)) * 4;
+    const bool eq = p[0] == eb && p[1] == eg && p[2] == er && p[3] == ea;
+    EXPECT_EQ(p[0], eb) << label << " at (" << x << "," << y << ")";
+    EXPECT_EQ(p[1], eg) << label << " at (" << x << "," << y << ")";
+    EXPECT_EQ(p[2], er) << label << " at (" << x << "," << y << ")";
+    EXPECT_EQ(p[3], ea) << label << " at (" << x << "," << y << ")";
+    return eq;
 }
 
 std::vector<atrium::WindowSnapshots::Result> WaitForSnapshotBatch(atrium::WindowSnapshots& snapshots, HWND notify, UINT msgId, DWORD timeoutMs)
@@ -146,158 +158,27 @@ std::vector<atrium::WindowSnapshots::Result> WaitForSnapshotBatch(atrium::Window
     }
 }
 
-bool TestAsyncRequestShrink()
-{
-    constexpr UINT kMsg = WM_APP + 77;
-    HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (!Check(notify != nullptr, "CreateWindowExW message-only window failed"))
-        return false;
-
-    bool ok = true;
-    {
-        atrium::WindowSnapshots snapshots(notify, kMsg);
-        constexpr int kSrcW = 200, kSrcH = 120, kStride = kSrcW * 4;
-        const auto src = MakePatternBgra(kSrcW, kSrcH, kStride);
-        auto large = std::make_shared<WindowPicture>(BuildWindowPictureFromBgra(src.data(), kSrcW, kSrcH, kStride, kSrcW, kSrcH, 12.f, false));
-        large->corner = 12.f;
-
-        snapshots.RequestShrink(notify, 7, large, 100);
-        const auto firstBatch = WaitForSnapshotBatch(snapshots, notify, kMsg, 2000);
-        ok = ok && Check(firstBatch.size() == 1, "RequestShrink single result count");
-        if (firstBatch.size() == 1) {
-            const auto& r = firstBatch[0];
-            ok = ok && Check(r.window == notify, "RequestShrink window mismatch");
-            ok = ok && Check(r.shrinkGen == 7, "RequestShrink shrinkGen mismatch");
-            ok = ok && Check(!r.picture.ok, "RequestShrink picture.ok should be false");
-            ok = ok && Check(r.large.ok && r.large.width == 100 && r.large.height == 60, "RequestShrink shrunk dimensions mismatch");
-            ok = ok && Check(std::max(r.large.width, r.large.height) == 100, "RequestShrink max dimension mismatch");
-        }
-
-        // Verify two RequestShrink calls coalesce (or preserve valid shrinkGen) and never suppress Request() on the same HWND.
-        snapshots.RequestShrink(notify, 11, large, 100);
-        snapshots.RequestShrink(notify, 12, large, 100);
-        snapshots.Request(notify, 64, 48, 4.f, 0, true);
-
-        bool sawCapture = false;
-        unsigned lastShrinkGen = 0;
-        int shrinkCount = 0;
-        const ULONGLONG deadline = GetTickCount64() + 2000;
-        while ((!sawCapture || lastShrinkGen != 12) && GetTickCount64() < deadline) {
-            const ULONGLONG now = GetTickCount64();
-            const DWORD remaining = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
-            const auto batch = WaitForSnapshotBatch(snapshots, notify, kMsg, remaining);
-            if (batch.empty())
-                break;
-            for (const auto& r : batch) {
-                ok = ok && Check(r.window == notify, "concurrent result window mismatch");
-                if (r.shrinkGen == 0) {
-                    sawCapture = true;
-                } else {
-                    ++shrinkCount;
-                    ok = ok && Check(r.shrinkGen == 11 || r.shrinkGen == 12, "RequestShrink unexpected shrinkGen");
-                    ok = ok && Check(!r.picture.ok && r.large.ok && std::max(r.large.width, r.large.height) == 100, "RequestShrink coalesced result invalid");
-                    lastShrinkGen = r.shrinkGen;
-                }
-            }
-        }
-        ok = ok && Check(sawCapture, "Request() on same HWND was suppressed by RequestShrink");
-        ok = ok && Check(shrinkCount >= 1 && shrinkCount <= 2 && lastShrinkGen == 12, "RequestShrink did not deliver latest gen");
-    }
-
-    DestroyWindow(notify);
-    return ok;
-}
-
-bool CheckPixelRgba(const IconImage& img, int x, int y, uint8_t eb, uint8_t eg, uint8_t er, uint8_t ea, const char* label)
-{
-    const uint8_t* p = img.Data() + (size_t(y) * img.width + size_t(x)) * 4;
-    if (p[0] != eb || p[1] != eg || p[2] != er || p[3] != ea) {
-        std::fprintf(stderr, "FAIL: %s at (%d,%d): got (%u,%u,%u,%u), expected (%u,%u,%u,%u)\n", label, x, y, p[0], p[1], p[2], p[3], eb, eg, er, ea);
-        return false;
-    }
-    return true;
-}
-
-bool TestSquareCorners()
-{
-    for (int srcSize : {16, 32}) {
-        const int w = 16, h = 12, sw = srcSize, sh = (srcSize == 16) ? 12 : 24, stride = sw * 4;
-        std::vector<uint8_t> white(size_t(sh) * stride, 255);
-        WindowPicture pic = BuildWindowPictureFromBgra(white.data(), sw, sh, stride, w, h, 0.f, false);
-        if (!Check(pic.ok && pic.width == w && pic.height == h, "square corner BuildWindowPictureFromBgra failed"))
-            return false;
-        for (int y = 0; y < pic.image.height; ++y)
-            for (int x = 0; x < pic.image.width; ++x) {
-                const bool inside = x >= kPicturePad && x < kPicturePad + w && y >= kPicturePad && y < kPicturePad + h;
-                if (!CheckPixelRgba(pic.image, x, y, inside ? 255 : 0, inside ? 255 : 0, inside ? 255 : 0, inside ? 255 : 0, "square r=0"))
-                    return false;
-            }
-        if (srcSize == 16) {
-            pic.corner = 0.f;
-            const WindowPicture shrunk = Smaller(pic, 8);
-            if (!Check(shrunk.ok && shrunk.width == 8 && shrunk.height == 6 && shrunk.corner == 0.f, "square Smaller() metadata mismatch") ||
-                !CheckPixelRgba(shrunk.image, kPicturePad + 4, kPicturePad + 3, 255, 255, 255, 255, "square Smaller() center") ||
-                !CheckPixelRgba(shrunk.image, kPicturePad, kPicturePad, 255, 255, 255, 255, "square Smaller() corner") ||
-                !CheckPixelRgba(shrunk.image, 0, 0, 0, 0, 0, 0, "square Smaller() pad"))
-                return false;
-        }
-    }
-    return true;
-}
-
-bool TestCornerBoundsAndStop()
-{
-    std::vector<uint8_t> white(size_t(12) * 16 * 4, 255);
-    const WindowPicture subHalf = BuildWindowPictureFromBgra(white.data(), 16, 12, 16 * 4, 16, 12, 0.25f, false);
-    if (!Check(subHalf.ok, "radius=0.25f build failed") ||
-        !CheckPixelRgba(subHalf.image, kPicturePad, kPicturePad, 255, 255, 255, 255, "radius=0.25f corner") ||
-        !CheckPixelRgba(subHalf.image, kPicturePad + 8, kPicturePad + 6, 255, 255, 255, 255, "radius=0.25f center"))
-        return false;
-
-    const WindowPicture hugeRadius = BuildWindowPictureFromBgra(white.data(), 16, 12, 16 * 4, 16, 12, 999.f, false);
-    if (!Check(hugeRadius.ok, "oversized radius build failed") ||
-        !CheckPixelRgba(hugeRadius.image, kPicturePad + 8, kPicturePad + 6, 255, 255, 255, 255, "oversized radius center") ||
-        !CheckPixelRgba(hugeRadius.image, kPicturePad, kPicturePad, 0, 0, 0, 0, "oversized radius outer corner"))
-        return false;
-
-    HWND notify = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (!Check(notify != nullptr, "CreateWindowExW for SignalStop failed"))
-        return false;
-    bool stopped = false;
-    {
-        atrium::WindowSnapshots snapshots(notify, WM_APP + 78);
-        snapshots.Request(notify, 64, 48, 0.f, 0, false);
-        snapshots.SignalStop();
-        stopped = snapshots.WaitStop(1000);
-    }
-    DestroyWindow(notify);
-    return Check(stopped, "SignalStop + WaitStop timed out");
-}
-
-} // namespace
-
-int main()
+TEST(WindowSnapshotTest, SameSizeNonTightStride)
 {
     // 1. Same-size fast path with non-tight stride and varying source alpha (0, 128, 255).
-    {
-        constexpr int kSrcW = 64, kSrcH = 48, kStride = (64 + 7) * 4;
-        const auto src = MakePatternBgra(kSrcW, kSrcH, kStride);
-        for (bool shadow : {true, false}) {
-            const WindowPicture actual = BuildWindowPictureFromBgra(src.data(), kSrcW, kSrcH, kStride, kSrcW, kSrcH, 8.f, shadow);
-            const WindowPicture ref = LegacyReference(src.data(), kSrcW, kSrcH, kStride, kSrcW, kSrcH, 8.f, shadow);
-            if (!CheckMatch(actual, ref, shadow ? "same-size non-tight stride shadow=true" : "same-size non-tight stride shadow=false"))
-                return 1;
-        }
+    constexpr int kSrcW = 64, kSrcH = 48, kStride = (64 + 7) * 4;
+    const auto src = MakePatternBgra(kSrcW, kSrcH, kStride);
+    for (bool shadow : {true, false}) {
+        const WindowPicture actual = BuildWindowPictureFromBgra(src.data(), kSrcW, kSrcH, kStride, kSrcW, kSrcH, 8.f, shadow);
+        const WindowPicture ref = LegacyReference(src.data(), kSrcW, kSrcH, kStride, kSrcW, kSrcH, 8.f, shadow);
+        ExpectMatch(actual, ref, shadow ? "same-size non-tight stride shadow=true" : "same-size non-tight stride shadow=false");
     }
+}
 
+TEST(WindowSnapshotTest, IntegerAndNonIntegerDownscale)
+{
     // 2. Integer downscale (128x96 -> 32x24, radius=6.f).
     {
         constexpr int kSrcW = 128, kSrcH = 96, kStride = kSrcW * 4, kDstW = 32, kDstH = 24;
         const auto src = MakePatternBgra(kSrcW, kSrcH, kStride);
         const WindowPicture actual = BuildWindowPictureFromBgra(src.data(), kSrcW, kSrcH, kStride, kDstW, kDstH, 6.f, true);
         const WindowPicture ref = LegacyReference(src.data(), kSrcW, kSrcH, kStride, kDstW, kDstH, 6.f, true);
-        if (!CheckMatch(actual, ref, "integer downscale 128x96 -> 32x24"))
-            return 1;
+        ExpectMatch(actual, ref, "integer downscale 128x96 -> 32x24");
     }
 
     // 3. Non-integer downscale with non-tight stride (137x93, stride=145*4 -> 53x41, radius=7.5f).
@@ -306,52 +187,153 @@ int main()
         const auto src = MakePatternBgra(kSrcW, kSrcH, kStride);
         const WindowPicture actual = BuildWindowPictureFromBgra(src.data(), kSrcW, kSrcH, kStride, kDstW, kDstH, 7.5f, true);
         const WindowPicture ref = LegacyReference(src.data(), kSrcW, kSrcH, kStride, kDstW, kDstH, 7.5f, true);
-        if (!CheckMatch(actual, ref, "non-integer downscale 137x93 -> 53x41"))
-            return 1;
+        ExpectMatch(actual, ref, "non-integer downscale 137x93 -> 53x41");
     }
-
-    // 4. Smaller() round-trip on a padded WindowPicture (200x120 -> largeMax=100).
-    {
-        constexpr int kSrcW = 200, kSrcH = 120, kStride = kSrcW * 4;
-        const auto src = MakePatternBgra(kSrcW, kSrcH, kStride);
-        WindowPicture large = BuildWindowPictureFromBgra(src.data(), kSrcW, kSrcH, kStride, kSrcW, kSrcH, 12.f, false);
-        large.corner = 12.f;
-
-        const WindowPicture smaller = Smaller(large, 100);
-        if (!Check(smaller.ok && smaller.width == 100 && smaller.height == 60, "Smaller() dimensions mismatch"))
-            return 1;
-        if (!Check(std::fabs(smaller.corner - 6.f) < 1e-5f, "Smaller() corner scale mismatch"))
-            return 1;
-        if (!Check(smaller.shadow.Empty(), "Smaller() must not attach a shadow"))
-            return 1;
-
-        const int padStride = large.image.width * 4;
-        const uint8_t* paddedSrc = large.image.Data() + size_t(kPicturePad) * padStride + size_t(kPicturePad) * 4;
-        const WindowPicture ref = LegacyReference(paddedSrc, large.width, large.height, padStride, 100, 60, 6.f, false);
-        if (!CheckMatch(smaller, ref, "Smaller() padded round-trip byte equivalence"))
-            return 1;
-    }
-
-    // 5. Invalid inputs return an empty/not-ok picture safely.
-    {
-        const uint8_t px[16] = {};
-        if (!Check(!BuildWindowPictureFromBgra(nullptr, 4, 4, 16, 4, 4, 0.f).ok, "null src should fail"))
-            return 1;
-        if (!Check(!BuildWindowPictureFromBgra(px, 0, 4, 16, 4, 4, 0.f).ok, "zero sw should fail"))
-            return 1;
-        if (!Check(!BuildWindowPictureFromBgra(px, 4, 4, 12, 4, 4, 0.f).ok, "undersized stride should fail"))
-            return 1;
-        if (!Check(!BuildWindowPictureFromBgra(px, 4, 4, 16, 0, 4, 0.f).ok, "zero tw should fail"))
-            return 1;
-    }
-
-    // 6. Async RequestShrink() worker queue & capture queue isolation.
-    if (!TestAsyncRequestShrink())
-        return 1;
-
-    // 7. Square corners (r=0 / r=0.25f / oversized r) and SignalStop + WaitStop.
-    if (!TestSquareCorners() || !TestCornerBoundsAndStop())
-        return 1;
-
-    return 0;
 }
+
+TEST(WindowSnapshotTest, SmallerPaddedRoundTrip)
+{
+    // 4. Smaller() round-trip on a padded WindowPicture (200x120 -> largeMax=100).
+    constexpr int kSrcW = 200, kSrcH = 120, kStride = kSrcW * 4;
+    const auto src = MakePatternBgra(kSrcW, kSrcH, kStride);
+    WindowPicture large = BuildWindowPictureFromBgra(src.data(), kSrcW, kSrcH, kStride, kSrcW, kSrcH, 12.f, false);
+    large.corner = 12.f;
+
+    const WindowPicture smaller = Smaller(large, 100);
+    ASSERT_TRUE(smaller.ok) << "Smaller() dimensions mismatch";
+    EXPECT_EQ(smaller.width, 100) << "Smaller() dimensions mismatch";
+    EXPECT_EQ(smaller.height, 60) << "Smaller() dimensions mismatch";
+    EXPECT_LT(std::fabs(smaller.corner - 6.f), 1e-5f) << "Smaller() corner scale mismatch";
+    EXPECT_TRUE(smaller.shadow.Empty()) << "Smaller() must not attach a shadow";
+
+    const int padStride = large.image.width * 4;
+    const uint8_t* paddedSrc = large.image.Data() + size_t(kPicturePad) * padStride + size_t(kPicturePad) * 4;
+    const WindowPicture ref = LegacyReference(paddedSrc, large.width, large.height, padStride, 100, 60, 6.f, false);
+    ExpectMatch(smaller, ref, "Smaller() padded round-trip byte equivalence");
+}
+
+TEST(WindowSnapshotTest, InvalidInputsReturnNotOk)
+{
+    // 5. Invalid inputs return an empty/not-ok picture safely.
+    const uint8_t px[16] = {};
+    EXPECT_FALSE(BuildWindowPictureFromBgra(nullptr, 4, 4, 16, 4, 4, 0.f).ok) << "null src should fail";
+    EXPECT_FALSE(BuildWindowPictureFromBgra(px, 0, 4, 16, 4, 4, 0.f).ok) << "zero sw should fail";
+    EXPECT_FALSE(BuildWindowPictureFromBgra(px, 4, 4, 12, 4, 4, 0.f).ok) << "undersized stride should fail";
+    EXPECT_FALSE(BuildWindowPictureFromBgra(px, 4, 4, 16, 0, 4, 0.f).ok) << "zero tw should fail";
+}
+
+TEST(WindowSnapshotTest, AsyncRequestShrink)
+{
+    constexpr UINT kMsg = WM_APP + 77;
+    NotifyWindowGuard notify{CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr)};
+    ASSERT_NE(notify.hwnd, nullptr) << "CreateWindowExW message-only window failed";
+
+    atrium::WindowSnapshots snapshots(notify.hwnd, kMsg);
+    constexpr int kSrcW = 200, kSrcH = 120, kStride = kSrcW * 4;
+    const auto src = MakePatternBgra(kSrcW, kSrcH, kStride);
+    auto large = std::make_shared<WindowPicture>(BuildWindowPictureFromBgra(src.data(), kSrcW, kSrcH, kStride, kSrcW, kSrcH, 12.f, false));
+    large->corner = 12.f;
+
+    snapshots.RequestShrink(notify.hwnd, 7, large, 100);
+    const auto firstBatch = WaitForSnapshotBatch(snapshots, notify.hwnd, kMsg, 2000);
+    ASSERT_EQ(firstBatch.size(), 1u) << "RequestShrink single result count";
+    {
+        const auto& r = firstBatch[0];
+        EXPECT_EQ(r.window, notify.hwnd) << "RequestShrink window mismatch";
+        EXPECT_EQ(r.shrinkGen, 7u) << "RequestShrink shrinkGen mismatch";
+        EXPECT_FALSE(r.picture.ok) << "RequestShrink picture.ok should be false";
+        EXPECT_TRUE(r.large.ok) << "RequestShrink shrunk dimensions mismatch";
+        EXPECT_EQ(r.large.width, 100) << "RequestShrink shrunk dimensions mismatch";
+        EXPECT_EQ(r.large.height, 60) << "RequestShrink shrunk dimensions mismatch";
+        EXPECT_EQ(std::max(r.large.width, r.large.height), 100) << "RequestShrink max dimension mismatch";
+    }
+
+    // Verify two RequestShrink calls coalesce (or preserve valid shrinkGen) and never suppress Request() on the same HWND.
+    snapshots.RequestShrink(notify.hwnd, 11, large, 100);
+    snapshots.RequestShrink(notify.hwnd, 12, large, 100);
+    snapshots.Request(notify.hwnd, 64, 48, 4.f, 0, true);
+
+    bool sawCapture = false;
+    unsigned lastShrinkGen = 0;
+    int shrinkCount = 0;
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    while ((!sawCapture || lastShrinkGen != 12) && GetTickCount64() < deadline) {
+        const ULONGLONG now = GetTickCount64();
+        const DWORD remaining = now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+        const auto batch = WaitForSnapshotBatch(snapshots, notify.hwnd, kMsg, remaining);
+        if (batch.empty())
+            break;
+        for (const auto& r : batch) {
+            EXPECT_EQ(r.window, notify.hwnd) << "concurrent result window mismatch";
+            if (r.shrinkGen == 0) {
+                sawCapture = true;
+            } else {
+                ++shrinkCount;
+                EXPECT_TRUE(r.shrinkGen == 11 || r.shrinkGen == 12) << "RequestShrink unexpected shrinkGen";
+                EXPECT_FALSE(r.picture.ok) << "RequestShrink coalesced result invalid";
+                EXPECT_TRUE(r.large.ok) << "RequestShrink coalesced result invalid";
+                EXPECT_EQ(std::max(r.large.width, r.large.height), 100) << "RequestShrink coalesced result invalid";
+                lastShrinkGen = r.shrinkGen;
+            }
+        }
+    }
+    EXPECT_TRUE(sawCapture) << "Request() on same HWND was suppressed by RequestShrink";
+    EXPECT_GE(shrinkCount, 1) << "RequestShrink did not deliver latest gen";
+    EXPECT_LE(shrinkCount, 2) << "RequestShrink did not deliver latest gen";
+    EXPECT_EQ(lastShrinkGen, 12u) << "RequestShrink did not deliver latest gen";
+}
+
+TEST(WindowSnapshotTest, SquareCorners)
+{
+    for (int srcSize : {16, 32}) {
+        const int w = 16, h = 12, sw = srcSize, sh = (srcSize == 16) ? 12 : 24, stride = sw * 4;
+        std::vector<uint8_t> white(size_t(sh) * stride, 255);
+        WindowPicture pic = BuildWindowPictureFromBgra(white.data(), sw, sh, stride, w, h, 0.f, false);
+        ASSERT_TRUE(pic.ok) << "square corner BuildWindowPictureFromBgra failed";
+        ASSERT_EQ(pic.width, w) << "square corner BuildWindowPictureFromBgra failed";
+        ASSERT_EQ(pic.height, h) << "square corner BuildWindowPictureFromBgra failed";
+        for (int y = 0; y < pic.image.height; ++y)
+            for (int x = 0; x < pic.image.width; ++x) {
+                const bool inside = x >= kPicturePad && x < kPicturePad + w && y >= kPicturePad && y < kPicturePad + h;
+                ASSERT_TRUE(ExpectPixelRgba(pic.image, x, y, inside ? 255 : 0, inside ? 255 : 0, inside ? 255 : 0, inside ? 255 : 0, "square r=0"));
+            }
+        if (srcSize == 16) {
+            pic.corner = 0.f;
+            const WindowPicture shrunk = Smaller(pic, 8);
+            EXPECT_TRUE(shrunk.ok) << "square Smaller() metadata mismatch";
+            EXPECT_EQ(shrunk.width, 8) << "square Smaller() metadata mismatch";
+            EXPECT_EQ(shrunk.height, 6) << "square Smaller() metadata mismatch";
+            EXPECT_EQ(shrunk.corner, 0.f) << "square Smaller() metadata mismatch";
+            ExpectPixelRgba(shrunk.image, kPicturePad + 4, kPicturePad + 3, 255, 255, 255, 255, "square Smaller() center");
+            ExpectPixelRgba(shrunk.image, kPicturePad, kPicturePad, 255, 255, 255, 255, "square Smaller() corner");
+            ExpectPixelRgba(shrunk.image, 0, 0, 0, 0, 0, 0, "square Smaller() pad");
+        }
+    }
+}
+
+TEST(WindowSnapshotTest, CornerBoundsAndStop)
+{
+    std::vector<uint8_t> white(size_t(12) * 16 * 4, 255);
+    const WindowPicture subHalf = BuildWindowPictureFromBgra(white.data(), 16, 12, 16 * 4, 16, 12, 0.25f, false);
+    ASSERT_TRUE(subHalf.ok) << "radius=0.25f build failed";
+    ExpectPixelRgba(subHalf.image, kPicturePad, kPicturePad, 255, 255, 255, 255, "radius=0.25f corner");
+    ExpectPixelRgba(subHalf.image, kPicturePad + 8, kPicturePad + 6, 255, 255, 255, 255, "radius=0.25f center");
+
+    const WindowPicture hugeRadius = BuildWindowPictureFromBgra(white.data(), 16, 12, 16 * 4, 16, 12, 999.f, false);
+    ASSERT_TRUE(hugeRadius.ok) << "oversized radius build failed";
+    ExpectPixelRgba(hugeRadius.image, kPicturePad + 8, kPicturePad + 6, 255, 255, 255, 255, "oversized radius center");
+    ExpectPixelRgba(hugeRadius.image, kPicturePad, kPicturePad, 0, 0, 0, 0, "oversized radius outer corner");
+
+    NotifyWindowGuard notify{CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr)};
+    ASSERT_NE(notify.hwnd, nullptr) << "CreateWindowExW for SignalStop failed";
+    bool stopped = false;
+    {
+        atrium::WindowSnapshots snapshots(notify.hwnd, WM_APP + 78);
+        snapshots.Request(notify.hwnd, 64, 48, 0.f, 0, false);
+        snapshots.SignalStop();
+        stopped = snapshots.WaitStop(1000);
+    }
+    EXPECT_TRUE(stopped) << "SignalStop + WaitStop timed out";
+}
+
+} // namespace

@@ -510,7 +510,7 @@ IconImage ApplySquircleMaskIfFullBleed(const IconImage& img)
         return img;
     const int side = img.width;
     const float fSide = static_cast<float>(side);
-    // Match bar_item_painter / launchpad icon plate proportion (22% of side).
+    // Match bar_painter / launchpad icon plate proportion (22% of side).
     const SquircleProfile profile = SquircleFor(fSide, fSide, fSide * 0.22f);
     std::vector<uint8_t> px = img.Bytes();
     for (int y = 0; y < side; ++y) {

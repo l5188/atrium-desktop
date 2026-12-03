@@ -31,26 +31,35 @@ struct PendingRestore {
     ULONGLONG deadlineMs = 0;
 };
 
-enum class WindowShow { Gone, Minimized, Shown };
+// Settling: no longer minimized, but still where Windows keeps minimized windows (-32000, -32000), its
+// placement reading the minimized size there too, for the moment until it is back in its place. The
+// off-screen restore must not take it then: it would put the window where that small size centres it
+// (and the app's minimum size grow it from there), a square in a corner of the screen (#269).
+enum class WindowShow { Gone, Minimized, Settling, Shown };
 
-inline WindowShow ClassifyWindowShow(bool isWindow, bool isVisible, bool isIconic)
+inline bool AtMinimizedSpot(const RECT& r) { return r.left <= -32000 && r.top <= -32000; }
+
+inline WindowShow ClassifyWindowShow(bool isWindow, bool isVisible, bool isIconic, bool atMinimizedSpot = false)
 {
     if (!isWindow)
         return WindowShow::Gone;
     if (!isVisible || isIconic)
         return WindowShow::Minimized;
-    return WindowShow::Shown;
+    return atMinimizedSpot ? WindowShow::Settling : WindowShow::Shown;
 }
 
-// The windows that came back meanwhile; those gone, hidden or past their time are dropped.
+// The windows that came back meanwhile; those gone, hidden or past their time are dropped. One still
+// settling at its time is brought up all the same: left at the minimized spot, it is an app's that stays
+// there, which the off-screen restore puts back (#176).
 template<class ShowOf> std::vector<HWND> TakeRestored(std::vector<PendingRestore>& pending, ULONGLONG nowMs, ShowOf showOf)
 {
     std::vector<HWND> restored;
     std::erase_if(pending, [&](const PendingRestore& p) {
         const WindowShow show = showOf(p.window);
-        if (show == WindowShow::Shown)
+        const bool late = nowMs >= p.deadlineMs;
+        if (show == WindowShow::Shown || (show == WindowShow::Settling && late))
             restored.push_back(p.window);
-        return show != WindowShow::Minimized || nowMs >= p.deadlineMs;
+        return show == WindowShow::Gone || show == WindowShow::Shown || late;
     });
     return restored;
 }

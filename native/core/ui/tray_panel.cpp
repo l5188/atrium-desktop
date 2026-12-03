@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace atrium {
 
@@ -107,7 +108,7 @@ void TrayPanel::Place()
 
 void TrayPanel::Open(RECT anchor, RECT bar, HWND previous)
 {
-    yieldedTopmost_ = false, hoverSettle_ = false;
+    yieldedTopmost_ = false, hoverSettle_ = false, reflowOnRefresh_ = true;
     EndPopupSession();
     previous_ = previous, anchor_ = anchor, bar_ = bar;
     icons_ = model_.Icons(), columns_ = 0, columns_ = Cols();
@@ -151,6 +152,11 @@ void TrayPanel::Refresh()
     icons_.clear();
     for (size_t i : tray::StableOrder(oldKeys, freshKeys))
         icons_.push_back(std::move(fresh[i]));
+    // The panel was sized from the list the model had when it opened; the count here is the live one. It is
+    // settled on the first refresh of the session only: a count that changes while the panel is up must not
+    // widen or narrow it under the user. Nothing under the pointer may move either.
+    if (std::exchange(reflowOnRefresh_, false) && hover_.empty() && sessionMode_ == SessionMode::None)
+        columns_ = 0, columns_ = Cols();
     if (const auto newHoverIdx = hoverTarget ? FindTargetIndex(icons_, *hoverTarget) : std::nullopt)
         hover_ = L"icon:" + std::to_wstring(*newHoverIdx);
     else if (hadIconHover)
@@ -408,8 +414,13 @@ void TrayPanel::Activate(const std::wstring& id, bool right)
     const std::optional<size_t> idx = IconIndex(id);
     if (!idx || *idx >= icons_.size())
         return;
-    const TrayIcon selected = pressedIcon_.value_or(icons_[*idx]);
-    const RECT cell = CellScreenRect(*idx);
+    ActivateIcon(pressedIcon_.value_or(icons_[*idx]), CellScreenRect(*idx), right);
+}
+
+void TrayPanel::ActivateIcon(const TrayIcon& selected, RECT cell, bool right)
+{
+    if (!surface_.Visible())
+        previous_ = GetForegroundWindow(); // from the menu bar: focus comes back to the app in front
     POINT at{};
     GetCursorPos(&at);
     if (right) {

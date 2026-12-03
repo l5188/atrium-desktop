@@ -1,5 +1,6 @@
 #include "app_runtime.h"
 
+#include "app_launch.h"
 #include "bar.h"
 #include "bar_edge.h"
 #include "desktop_helpers.h"
@@ -11,6 +12,8 @@
 #include "render/capture.h"
 #include "render/genie_mesh.h"
 #include "render/shutdown_wait.h"
+#include "settings_server.h"
+#include "shell/app_catalog.h"
 #include "shell/desktop_agent_client.h"
 #include "shell/displays.h"
 #include "shell/feishu_source.h"
@@ -18,7 +21,9 @@
 #include "shell/ime_status.h"
 #include "shell/messengers.h"
 #include "shell/notification_listener.h"
+#include "shell/shell_launch.h"
 #include "shell/system_chrome.h"
+#include "shell/task_model.h"
 #include "shell/tray_model.h"
 #include "shell/update_checker.h"
 #include "shell/wechat_source.h"
@@ -28,16 +33,21 @@
 #include "ui/desktop_widgets.h"
 #include "ui/genie_minimize.h"
 #include "ui/glass_menu.h"
+#include "ui/menu_bar.h"
 #include "ui/ime_bubble.h"
 #include "ui/notifications.h"
 #include "ui/popup_theme.h"
-#include "ui/stage_manager.h"
+#include "ui/stage_host.h"
 #include "ui/start_menu.h"
 #include "ui/tray_panel.h"
 #include "ui/window_preview.h"
 #include "win32_path.h"
 
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
+
 #include <algorithm>
+#include <optional>
 
 namespace atrium {
 
@@ -56,6 +66,8 @@ void ApplyImeSettings(const Settings& s)
         g_app.imeWatcher.reset();
         g_app.imeWatch.Reset();
         ForBars([](Bar& bar) { bar.SetIme(L""); });
+        if (g_app.menuBar)
+            g_app.menuBar->SetIme(L"");
         if (g_app.ime)
             g_app.ime->Cancel(); // a bubble already on screen goes with the setting, not when its life ends
     }
@@ -78,6 +90,7 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
     if (g_app.wechat) {
         g_app.wechat->SetBlockOfficial(s.wechatBlockOfficial);
         g_app.wechat->SetPostCards(s.notifyWeChat);
+        g_app.wechat->SetReadDb(s.wechatReadDb);
     }
     if (badgesChanged && g_app.tasks && g_app.bar) {
         const std::vector<TaskItem> items = BarItems();
@@ -91,15 +104,13 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
 
 void ApplyDesktopAndSystemSettings(const Settings& s)
 {
-    const HMONITOR desktop = ResolveDisplay(ConnectedDisplays(), s.desktopDisplay);
+    const auto displays = ConnectedDisplays();
+    const HMONITOR desktop = ResolveDisplay(displays, s.desktopDisplay);
     g_app.widgets->SetMonitor(desktop);
     g_app.widgets->SetOnRight(s.widgetsOnRight);
-    g_app.widgets->SetStageSide(s.stageManager ? (s.stageOnRight ? 1 : -1) : 0);
-    g_app.stage->SetMonitor(desktop), g_app.stage->SetOnRight(s.stageOnRight), g_app.stage->SetAutoHide(s.stageAutoHide);
-    g_app.stage->SetMinimizeToStrip(s.stageMinimize), g_app.stage->SetDragMerge(s.stageDragMerge);
-    g_app.stage->SetExcluded(s.stageExcluded), SetUserGames(s.stageExcluded);
-    g_app.stage->SetCloseButton(s.stageCloseButton), g_app.stage->SetScrollWrap(s.stageScrollWrap);
-    g_app.stage->SetAvoid(s.stageAvoid), g_app.stage->SetEnabled(s.stageManager);
+    SetUserGames(s.stageExcluded);
+    g_app.stage->ApplySettings(s, displays);
+    g_app.widgets->SetStageSide(g_app.stage->StageSideOnMonitor(desktop));
     const GenieTiming gt = GenieTimingForSpeed(s.genieSpeed);
     g_app.genie->SetTiming(gt.flightMs, gt.dissolveMs);
     g_app.genie->SetEnabled(s.genieMinimize && s.bar);
@@ -123,18 +134,11 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
         g_app.winKeyStart = keyStart;
         g_app.winNumbers = keyNumbers;
     }
-    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost);
+    ApplyShellSettings(s);
     if (s.remoteVisible != RemoteVisible()) {
         SetRemoteVisible(s.remoteVisible);
         RefreshCaptureExclusion();
         Log(L"core: remote-control mode %s", s.remoteVisible ? L"on: Atrium shows in every capture, the glass shows the wallpaper" : L"off");
-    }
-    if (g_app.chrome) {
-        g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
-        g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar);
-        g_app.chrome->SetBannersHidden(s.bar && s.hideBanners);
-        if ((s.bar && (s.hideTaskbar || s.hideBanners)) || s.trayHost)
-            EnsureGuard(g_app.guard);
     }
 }
 
@@ -156,7 +160,104 @@ Messenger ItemMessenger(const TaskItem& t, const PinnedApp& pin, std::wstring& e
     return Messenger::None;
 }
 
+void ToggleIme()
+{
+    if (g_app.imeWatcher)
+        g_app.imeWatcher->Toggle();
+}
+
+// A click on an entry while its panel is open closes it; the press that closed it must not open it again.
+template<class Panel, class OpenFn> void TogglePanel(Panel& panel, OpenFn open)
+{
+    if (panel.Visible()) {
+        panel.Close();
+        return;
+    }
+    if (GetTickCount64() - panel.LastClosed() < 400)
+        return;
+    open();
+    g_app.notes->PanelsChanged();
+}
+
+// What Stage Manager's list keeps for an app (stage_excluded.h): its program's file name, else its
+// package's prefix (the AUMID's family, up to its '_'), else its AUMID.
+std::wstring StageEntryFor(const CatalogApp& app)
+{
+    if (const std::wstring target = LowerAppKey(app.target); target.ends_with(L".exe"))
+        return target.substr(target.find_last_of(L"\\/") + 1);
+    std::wstring aumid = LowerAppKey(app.aumid);
+    if (const size_t under = aumid.find(L'_'); under != std::wstring::npos && aumid.find(L'!') != std::wstring::npos)
+        return aumid.substr(0, under + 1);
+    return aumid;
+}
+
+// A kept app of the menu bar: to its windows as the bar's icon would (TaskModel's key for it), else started.
+void OpenKeptApp(const PinnedApp& app)
+{
+    const std::wstring key = detail::ResolveTaskPin(app).key;
+    for (const TaskItem& t : g_app.tasks->Snapshot())
+        if (t.key == key && !t.windows.empty()) {
+            g_app.tasks->Activate(key);
+            return;
+        }
+    LaunchRequest req;
+    if (!app.path.empty()) {
+        req.target = app.path;
+        req.parameters = app.args;
+        req.kind = LowerAppKey(app.path).ends_with(L".lnk") ? LaunchTargetKind::Shortcut : LaunchTargetKind::Executable;
+    } else {
+        req.target = app.aumid;
+        req.kind = LaunchTargetKind::AppUserModelId;
+    }
+    ShellLaunchAsync(std::move(req));
+}
+
+// A kept app as the tray knows its icons: its program, else its package's family (the AUMID's part before '!').
+std::pair<std::wstring, std::wstring> KeptAppIdentity(const PinnedApp& app)
+{
+    std::wstring family = FoldCase(app.aumid.substr(0, app.aumid.find(L'!')));
+    if (family.find(L'_') == std::wstring::npos)
+        family.clear(); // not a package's
+    return {FoldCase(detail::ResolveTaskPin(app).exe), std::move(family)};
+}
+
+// Its tray icon, as the tray would open it (TrayModel::OpenExisting): one waiting for attention first.
+std::shared_ptr<const TrayIcon> KeptAppTrayIcon(const std::wstring& exe, const std::wstring& family)
+{
+    if (!g_app.tray || (exe.empty() && family.empty()))
+        return nullptr;
+    const std::vector<TrayIcon> icons = g_app.tray->Icons();
+    const TrayIcon* chosen = nullptr;
+    for (const TrayIcon& icon : icons) {
+        const bool mine = (!exe.empty() && tray_detail::IconMatchesTrustedExe(icon, exe)) || (!family.empty() && icon.packageFamily == family);
+        if (mine && (!chosen || (!chosen->flashing && icon.flashing)))
+            chosen = &icon;
+    }
+    return chosen ? std::make_shared<const TrayIcon>(*chosen) : nullptr;
+}
+
+std::string Utf8(const std::wstring& w)
+{
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(size_t(std::max(n, 0)), '\0');
+    if (n > 0)
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
 } // namespace
+
+void ApplyShellSettings(const Settings& s)
+{
+    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost && g_app.shellReady);
+    if (g_app.chrome) {
+        g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
+        g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar && g_app.shellReady);
+        g_app.chrome->SetBannersHidden(s.bar && s.hideBanners);
+        if ((s.bar && (s.hideTaskbar || s.hideBanners)) || s.trayHost)
+            EnsureGuard(g_app.guard);
+    }
+}
 
 // Applies settings to the bar and the task model.
 void ApplySettings(const Settings& s)
@@ -181,6 +282,8 @@ void ApplySettings(const Settings& s)
     g_app.tasks->SetShowRunning(s.showRunning);
     ApplyDesktopAndSystemSettings(s);
     SyncDisplayBars(s);
+    if (g_app.menuBar)
+        g_app.menuBar->Apply(s.menuBar, ParseMenuBarStyle(s.menuBarStyle), s.menuBarItems, s.menuBarApps);
     if (g_app.barOn != s.bar) {
         g_app.barOn = s.bar;
         if (!s.bar)
@@ -222,6 +325,11 @@ void ConfigureBar(Bar& bar)
     bar.iconProvider = [](const std::wstring& key, int px) { return g_app.tasks->Icon(key, px); };
     bar.onActivate = [&bar](const std::wstring& key) { g_app.tasks->Activate(key, bar.TaskMonitor()); };
     bar.onLaunch = [](const std::wstring& key) { g_app.tasks->Launch(key); };
+    bar.audioTargets = [](const std::wstring& key) { return g_app.tasks->AudioTargets(key); };
+    bar.onAppAudioChanged = [] {
+        if (g_app.control)
+            g_app.control->AudioChanged();
+    };
     bar.onItemMenu = ShowItemMenu;
     bar.onClockClick = ToggleCalendar;
     bar.onReorder = Reorder;
@@ -233,10 +341,7 @@ void ConfigureBar(Bar& bar)
     bar.onDesktopClick = [] { SendWinShortcut('D'); }; // the system's Show Desktop: a second click brings the windows back
     bar.onStatusClick = ToggleControl;
     g_app.extras->ConfigureBar(bar);
-    bar.onImeClick = [] {
-        if (g_app.imeWatcher)
-            g_app.imeWatcher->Toggle();
-    };
+    bar.onImeClick = ToggleIme;
     if (!g_app.imeWatch.State().Empty())
         bar.SetIme(ImeGlyph(g_app.imeWatch.State()));
     bar.keepShown = [&bar] { return g_app.activeBar == &bar && (BarPopupOpen() || g_app.notes->CenterVisible() || g_app.menu->Visible()); };
@@ -373,11 +478,82 @@ void SyncDesktopDropBars()
 
 void UpdateDesktopMonitor(bool notify)
 {
-    const HMONITOR desktop = ResolveDisplay(ConnectedDisplays(), g_app.desktopDisplay);
+    const auto displays = ConnectedDisplays();
+    const HMONITOR desktop = ResolveDisplay(displays, g_app.desktopDisplay);
     g_app.widgets->SetMonitor(desktop, true);
-    g_app.stage->SetMonitor(desktop, true);
+    g_app.stage->SyncDisplays(displays, true);
+    g_app.widgets->SetStageSide(g_app.stage->StageSideOnMonitor(desktop));
     if (notify)
         g_app.notes->PanelsChanged();
+}
+
+void PickAppsForSettings(uint64_t id, PickPurpose purpose)
+{
+    namespace json = winrt::Windows::Data::Json;
+    const wchar_t* title = purpose == PickPurpose::Stage ? Tr(L"Choose apps Stage Manager leaves alone") : Tr(L"Choose apps for the menu bar");
+    g_app.extras->PickApps(title, {}, [id](const std::optional<std::vector<CatalogApp>>& picked) {
+        json::JsonObject r;
+        r.SetNamedValue(L"op", json::JsonValue::CreateStringValue(picked ? L"ok" : L"cancelled"));
+        json::JsonArray apps;
+        for (const CatalogApp& app : picked.value_or(std::vector<CatalogApp>{})) {
+            const PinnedApp pin = AppCatalog::PinFor(app);
+            json::JsonObject a;
+            a.SetNamedValue(L"name", json::JsonValue::CreateStringValue(pin.name));
+            a.SetNamedValue(L"path", json::JsonValue::CreateStringValue(pin.path));
+            a.SetNamedValue(L"args", json::JsonValue::CreateStringValue(pin.args));
+            a.SetNamedValue(L"aumid", json::JsonValue::CreateStringValue(pin.aumid));
+            a.SetNamedValue(L"exe", json::JsonValue::CreateStringValue(app.target));
+            a.SetNamedValue(L"stageEntry", json::JsonValue::CreateStringValue(StageEntryFor(app)));
+            apps.Append(a);
+        }
+        r.SetNamedValue(L"apps", apps);
+        if (g_app.server)
+            g_app.server->FinishPick(id, Utf8(std::wstring(r.Stringify())));
+    });
+}
+
+// The menu bar (ui/menu_bar.h) wired to the host: Atrium opens the settings, and the entries open the
+// same panels as the bar's, below it.
+void InitializeMenuBar(HINSTANCE instance)
+{
+    g_app.menuBar = std::make_unique<MenuBar>(instance);
+    MenuBar& bar = *g_app.menuBar;
+    auto control = [](ControlCenter::Panel panel) {
+        return [panel](RECT anchor, RECT strip) { TogglePanel(*g_app.control, [&] { g_app.control->Open(anchor, strip, panel); }); };
+    };
+    bar.onControl = control(ControlCenter::Panel::All);
+    bar.onWifi = control(ControlCenter::Panel::Wifi);
+    bar.onBluetooth = control(ControlCenter::Panel::Bluetooth);
+    bar.onClock = [](RECT anchor, RECT strip) { TogglePanel(*g_app.calendar, [&] { g_app.calendar->Open(anchor, strip); }); };
+    bar.onAtrium = [] { OpenSettings(); }; // as macOS's apple menu opens the system's settings
+    bar.onApp = OpenKeptApp;
+    bar.appIdentity = KeptAppIdentity;
+    bar.trayIconFor = KeptAppTrayIcon;
+    bar.trayAttention = [](const TrayIcon& icon) { return g_app.trayPanel && g_app.trayPanel->HasAttention(icon); };
+    bar.onTrayClick = [](const TrayIcon& icon, RECT cell, bool right) {
+        if (g_app.trayPanel)
+            g_app.trayPanel->ActivateIcon(icon, cell, right);
+    };
+    bar.onSettings = [] { // Windows' Settings
+        LaunchRequest req;
+        req.target = L"ms-settings:";
+        req.kind = LaunchTargetKind::Uri;
+        ShellLaunchAsync(std::move(req));
+    };
+    bar.onWeather = [] { // Windows' Weather (MSN Weather)
+        LaunchRequest req;
+        req.target = L"bingweather:";
+        req.kind = LaunchTargetKind::Uri;
+        ShellLaunchAsync(std::move(req));
+    };
+    bar.onFiles = [] { // File Explorer, a new window
+        LaunchRequest req;
+        req.target = L"explorer.exe";
+        req.kind = LaunchTargetKind::Executable;
+        ShellLaunchAsync(std::move(req));
+    };
+    bar.onIme = ToggleIme;
+    bar.SetStatus(g_app.lastStatus);
 }
 
 } // namespace atrium

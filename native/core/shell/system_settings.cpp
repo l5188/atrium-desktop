@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <set>
 
 namespace atrium::system_search_detail {
@@ -71,21 +72,9 @@ CatalogApp MakeApp(const Setting& setting, const SettingNames& names, const std:
         return {};
     app.id = L"system-setting:" + setting.id;
     app.system = app.searchOnly = true;
-    // Windows 11 still publishes this Windows 10 page ID in its active index,
-    // but activation falls back to Home. The public URI works on both versions.
-    if (setting.page == L"SettingsPagePCSystemBluetooth") {
-        app.target = L"ms-settings:bluetooth";
-    } else if (setting.page.starts_with(L"SettingsPage")) {
-        app.aumid = kSettingsApp;
-        app.args = L"page=" + setting.page;
-        if (!setting.group.empty())
-            app.args += L"&target=" + setting.group;
-    } else if (!SetClassicTarget(app, setting.link, windowsDirectory)) {
+    // Settings pages come one per page (PageApps); their inner switches have no public way in.
+    if (setting.page.starts_with(L"SettingsPage") || !SetClassicTarget(app, setting.link, windowsDirectory))
         return {};
-    }
-    // Broad OS synonyms (for individual switches and help tasks) make simple queries noisy.
-    if (const auto aliases = MainSettingsAliases(setting.page); !aliases.empty())
-        app.searchAliases.push_back(aliases);
     if (FoldCatalogText(app.args) == L"sysdm.cpl,editenvironmentvariables")
         app.searchAliases = {L"Environment variables", L"环境变量"};
     if (FoldCatalogText(app.args).find(L"diskmgmt.msc") != std::wstring::npos)
@@ -116,6 +105,8 @@ void SetPathField(SettingPath& path, const std::wstring& field, const std::wstri
 struct SettingsXmlState {
     std::vector<CatalogApp> apps;
     std::set<std::wstring> ids;
+    std::map<std::wstring, std::pair<int, std::wstring>> pages; // a page: Windows' name for it, and how close its entry is
+
     Setting setting;
     SettingPath path, directPath;
     bool inIdentity = false, inPath = false, selectedPath = false;
@@ -163,6 +154,45 @@ bool AppendSettingsText(IXmlReader* reader, SettingsXmlState& state)
     return true;
 }
 
+// A page's own entry (AAA_<page>, or AAA_<page>-2 where Windows keeps another) names it: by Windows'
+// active index, else by the entry's resource. The exact entry wins over a numbered one.
+void NotePage(SettingsXmlState& state, const SettingNames& names)
+{
+    const Setting& setting = state.setting;
+    const std::wstring own = L"AAA_" + setting.page;
+    if (!setting.page.starts_with(L"SettingsPage") || !setting.group.empty() || !setting.id.starts_with(own))
+        return;
+    const std::wstring_view rest = std::wstring_view(setting.id).substr(own.size());
+    if (!rest.empty() && rest.front() != L'-')
+        return; // another page whose name begins with this one's
+    const int rank = rest.empty() ? 0 : 1;
+    const auto known = state.pages.find(setting.page);
+    if (known != state.pages.end() && !known->second.second.empty() && known->second.first <= rank)
+        return;
+    const auto cached = names.entries.find(setting.id);
+    std::wstring name = cached != names.entries.end() && !cached->second.empty() ? cached->second.front() : Localized(setting.description);
+    if (!name.empty())
+        state.pages[setting.page] = {rank, std::move(name)};
+}
+
+// One entry per page that Windows names and that has a public ms-settings: URI.
+void PageApps(SettingsXmlState& state)
+{
+    for (const auto& [page, named] : state.pages) {
+        CatalogApp app;
+        app.target = SettingsPageUri(page);
+        if (app.target.empty() || named.second.empty())
+            continue;
+        app.name = named.second;
+        app.id = L"system-setting:AAA_" + page;
+        app.system = app.searchOnly = true;
+        if (const auto aliases = MainSettingsAliases(page); !aliases.empty())
+            app.searchAliases.push_back(aliases);
+        if (state.ids.insert(app.id).second)
+            state.apps.push_back(std::move(app));
+    }
+}
+
 bool EndSettingsElement(IXmlReader* reader, SettingsXmlState& state, const SettingNames& names, const std::wstring& windowsDirectory)
 {
     const wchar_t* name = nullptr;
@@ -190,6 +220,7 @@ bool EndSettingsElement(IXmlReader* reader, SettingsXmlState& state, const Setti
         state.inIdentity = false;
     }
     if (name && wcscmp(name, L"SearchableContent") == 0) {
+        NotePage(state, names);
         auto app = MakeApp(state.setting, names, windowsDirectory);
         if (!app.id.empty() && state.ids.insert(app.id).second)
             state.apps.push_back(std::move(app));
@@ -226,7 +257,10 @@ std::vector<CatalogApp> ReadSettingsXml(IStream* stream, const SettingNames& nam
         default: break;
         }
     }
-    return FAILED(result) ? std::vector<CatalogApp>{} : std::move(state.apps);
+    if (FAILED(result))
+        return {};
+    PageApps(state);
+    return std::move(state.apps);
 }
 
 std::vector<CatalogApp> ReadWindowsSettings()

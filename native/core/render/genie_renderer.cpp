@@ -475,7 +475,8 @@ bool GenieRenderer::DrawFlight(const GenieFlightDraw& f, const GenieFlightEval& 
     return true;
 }
 
-bool GenieRenderer::DrawIntoTarget(const GenieSceneSnapshot& scene, double nowMs, ID3D11RenderTargetView* targetRtv, const RECT& targetBounds, bool& deviceLost)
+bool GenieRenderer::DrawIntoTarget(const GenieSceneSnapshot& scene, double nowMs, ID3D11RenderTargetView* targetRtv, const RECT& targetBounds, bool& deviceLost,
+                                   std::span<const RECT> cutouts)
 {
     deviceLost = false;
     if (scene.flights.empty())
@@ -510,12 +511,12 @@ bool GenieRenderer::DrawIntoTarget(const GenieSceneSnapshot& scene, double nowMs
         return false;
     }
 
-    const GenieCutoutPack emptyCutouts{};
+    const GenieCutoutPack cutoutPack = BuildGenieCutoutPack(cutouts, targetBounds);
     BindFramePipeline(targetRtv, width, height, false);
     auto* ctx = gpu_.context.get();
     for (const PendingFlight& item : intersecting) {
         bool drew = false;
-        if (!DrawFlight(*item.flight, item.eval, targetBounds, emptyCutouts, drew, deviceLost)) {
+        if (!DrawFlight(*item.flight, item.eval, targetBounds, cutoutPack, drew, deviceLost)) {
             ID3D11ShaderResourceView* nullSrv = nullptr;
             ctx->PSSetShaderResources(0, 1, &nullSrv);
             ctx->RSSetState(nullptr);

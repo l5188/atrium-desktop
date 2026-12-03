@@ -19,6 +19,10 @@
                                  Style="{StaticResource SegmentStyle}" Checked="OnStageSideChecked" />
                 </local:SegmentTrack>
             </StackPanel>
+            <local:ToggleTile x:Name="StageOuterEdgeSwitch" Title="Place on outer display edges"
+                              SwitchName="Place on outer display edges"
+                              Note="With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge."
+                              Toggled="OnStageOuterEdgeToggled" Flat="True" />
             <StackPanel Style="{StaticResource FlatRowStyle}">
                 <TextBlock Text="Visibility" Style="{StaticResource RowTitleStyle}" />
                 <local:SegmentTrack>
@@ -44,6 +48,10 @@
                               SwitchName="Loop card scrolling"
                               Note="Wrap past the last card back to the first when scrolling the strip."
                               Toggled="OnStageScrollWrapToggled" Flat="True" />
+            <local:ToggleTile x:Name="StageNotFullscreenSwitch" Title="Not taken for a full-screen app"
+                              SwitchName="Not taken for a full-screen app"
+                              Note="The switching animation stops one pixel short of the screen's bottom, so Windows and other apps do not take it for a full-screen app (notification banners, shortcuts like Pulse's Ctrl Ctrl). Off, it covers the whole screen."
+                              Toggled="OnStageNotFullscreenToggled" Flat="True" />
         </StackPanel>
         <StackPanel>
             <TextBlock Text="Actions" Style="{StaticResource SectionStyle}" />

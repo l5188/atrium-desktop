@@ -2,6 +2,7 @@
 #pragma once
 
 #include "app_menus.h"
+#include "host_messages.h"
 #include "notice_actions.h"
 #include "settings.h"
 #include "shell/ime_status.h"
@@ -34,10 +35,11 @@ class GenieMinimize;
 class ImeBubble;
 class ImeWatcher;
 class LifecycleServer;
+class MenuBar;
 class NotificationListener;
 class Notifications;
 class SettingsServer;
-class StageManager;
+class StageHost;
 class StartMenu;
 class SystemChrome;
 class SystemStatusReader;
@@ -54,6 +56,8 @@ inline constexpr UINT_PTR kTrayFocusTimer = 0x53;     // after a forwarded tray 
 inline constexpr UINT_PTR kReadyTimer = 0x54;         // only during an update startup handshake
 inline constexpr UINT_PTR kDisplaySettleTimer = 0x56; // once more after a display change, the topology settled
 inline constexpr UINT_PTR kMessengerTimer = 0x57;     // a chat app's flash: did a card with its text follow?
+inline constexpr UINT_PTR kShellReadyTimer = 0x58;    // signing in: is Explorer's taskbar up yet (WaitForShell)
+inline constexpr ULONGLONG kShellSettledMs = 15000, kShellWaitMs = 60000; // Explorer's taskbar up that long: settled; at most
 inline constexpr UINT kStatusMs = 3000;
 inline constexpr UINT kTrayId = 1;
 
@@ -79,6 +83,9 @@ struct AppState {
     SystemStatus lastStatus;
     bool capturable = false;
     bool displaysReady = false;
+    // Explorer's taskbar is up: only then the tray host and the hidden taskbar take over (WaitForShell).
+    bool shellReady = false;
+    ULONGLONG shellWaitAt = 0;
     ULONGLONG switchedBarAt = 0; // switching displays must not suppress the first popup click
     std::unique_ptr<SystemStatusReader> status;
     std::unique_ptr<SettingsServer> server;
@@ -114,8 +121,9 @@ struct AppState {
     std::unique_ptr<DesktopWidgets> widgets;
     std::unique_ptr<SystemChrome> chrome;
     std::unique_ptr<GlassMenu> menu;
+    std::unique_ptr<MenuBar> menuBar; // the menu bar at the top of the main display (menuBar)
     std::unique_ptr<WindowPreview> preview;
-    std::unique_ptr<StageManager> stage;
+    std::unique_ptr<StageHost> stage;
     std::unique_ptr<GenieMinimize> genie;
     std::unique_ptr<WinKey> winKey;
     std::unique_ptr<ImeWatcher> imeWatcher; // the events that may change the input method (issue #56)
@@ -172,6 +180,13 @@ void ShowOverflow(const std::vector<std::wstring>& keys, RECT anchor);
 void Reorder(const std::wstring& key, int to);
 
 void ApplySettings(const Settings& s);
+// The tray host and the system taskbar's chrome, which wait for Explorer (g_app.shellReady).
+void ApplyShellSettings(const Settings& s);
+// Signing in, a logon task starts Atrium before Explorer: taking the tray and hiding the taskbar
+// then would race Explorer starting. They wait for its TaskbarCreated (ShellIsReady), for its
+// taskbar up a while, or at most a minute.
+void WaitForShell();
+void ShellIsReady(const wchar_t* why);
 bool BarPopupOpen();
 void CloseBarPopups();
 void ConfigureBar(Bar& bar);
@@ -185,6 +200,9 @@ void HandleAgentDragLeaveMessage(WPARAM w);
 void HandleAgentDropFilesMessage(LPARAM l);
 
 void InitializeSubsystems(HINSTANCE instance, Settings& settings);
+void InitializeMenuBar(HINSTANCE instance); // app_bars.cpp
+// The settings app asked Launchpad to choose apps (WM_ATRIUM_PICK_APPS); the answer goes to the server.
+void PickAppsForSettings(uint64_t id, PickPurpose purpose);
 void ShutdownApp(HANDLE mutex, std::thread& startupThread);
 
 } // namespace atrium

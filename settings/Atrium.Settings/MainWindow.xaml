@@ -10,13 +10,13 @@
          scrolling on its own. A narrow window folds the inspector under the workspace (OnContentSizeChanged). -->
     <Grid x:Name="RootGrid">
         <Grid.RowDefinitions><RowDefinition Height="56" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="232" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="256" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
         <!-- Both scrolling columns start below this fixed title bar. -->
         <Border Grid.ColumnSpan="2" Background="{ThemeResource PageBrush}" BorderBrush="{ThemeResource CardStrokeBrush}" BorderThickness="0,0,0,1">
             <Grid ColumnSpacing="16">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="144" /></Grid.ColumnDefinitions>
                 <Grid x:Name="AppTitleBar" Background="Transparent">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="232" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="256" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" Spacing="10" Margin="22,0,0,0" VerticalAlignment="Center">
                         <Image x:Name="TitleLogo" Width="26" Height="26" />
                         <TextBlock Text="Atrium" FontFamily="{StaticResource TitleFont}" FontSize="16" VerticalAlignment="Center" />
@@ -34,37 +34,44 @@
             </Grid>
         </Border>
         <!-- ============ Sidebar ============ -->
-        <Grid Grid.Row="1" Padding="12,16,12,18">
-            <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+        <!-- The list scrolls under the footer (the core's state, an update), which a gradient mask on the
+             list keeps clear (MainWindow.xaml.cs); the mask grows with the footer. -->
+        <Grid Grid.Row="1" Padding="12,16,12,0">
+            <Grid x:Name="NavHost">
+                <ListView x:Name="Nav" SelectionMode="Single" SelectionChanged="OnNavChanged" Padding="0,0,12,0"
+                          AutomationProperties.Name="Navigation" ItemContainerStyle="{StaticResource NavItemStyle}">
+                    <ListViewItem Tag="0" AutomationProperties.Name="Material"><local:NavLabel Glyph="&#xE790;" Text="Material" /></ListViewItem>
+                    <ListViewItem Tag="1" AutomationProperties.Name="Shape"><local:NavLabel Glyph="&#xE7C9;" Text="Shape" /></ListViewItem>
+                    <ListViewItem Tag="2" AutomationProperties.Name="Taskbar"><local:NavLabel Glyph="&#xE718;" Text="Taskbar" /></ListViewItem>
+                    <ListViewItem Tag="10" AutomationProperties.Name="Start menu">
+                        <local:NavLabel Glyph="&#xE8FC;" Text="Start menu" Sub="True" />
+                    </ListViewItem>
+                    <ListViewItem Tag="11" AutomationProperties.Name="Tray"><local:NavLabel Glyph="&#xE70E;" Text="Tray" Sub="True" /></ListViewItem>
+                    <ListViewItem Tag="14" AutomationProperties.Name="Input method">
+                        <local:NavLabel Glyph="&#xE765;" Text="Input method" Sub="True" />
+                    </ListViewItem>
+                    <ListViewItem Tag="12" AutomationProperties.Name="Status bar">
+                        <local:NavLabel Glyph="&#xE701;" Text="Status bar" Sub="True" />
+                    </ListViewItem>
+                    <ListViewItem Tag="13" AutomationProperties.Name="Time"><local:NavLabel Glyph="&#xE823;" Text="Time" Sub="True" /></ListViewItem>
+                    <ListViewItem Tag="3" AutomationProperties.Name="Notifications">
+                        <local:NavLabel Glyph="&#xEA8F;" Text="Notifications" Sub="True" />
+                    </ListViewItem>
+                    <ListViewItem Tag="18" AutomationProperties.Name="Menu bar"><local:NavLabel Glyph="&#xE8A0;" Text="Menu bar" /></ListViewItem>
+                    <ListViewItem Tag="4" AutomationProperties.Name="Widgets"><local:NavLabel Glyph="&#xE8A9;" Text="Widgets" /></ListViewItem>
+                    <ListViewItem Tag="5" AutomationProperties.Name="Stage Manager"><local:NavLabel Glyph="&#xE7C4;" Text="Stage Manager" /></ListViewItem>
+                    <ListViewItem Tag="6" AutomationProperties.Name="Displays"><local:NavLabel Glyph="&#xE7F4;" Text="Displays" /></ListViewItem>
+                    <ListViewItem Tag="7" AutomationProperties.Name="System"><local:NavLabel Glyph="&#xE770;" Text="System" /></ListViewItem>
+                    <ListViewItem Tag="8" AutomationProperties.Name="Design language" Margin="0,18,0,2">
+                        <local:NavLabel Glyph="&#xE8D2;" Text="Design language" />
+                    </ListViewItem>
+                    <ListViewItem Tag="9" AutomationProperties.Name="About"><local:NavLabel Glyph="&#xE946;" Text="About" /></ListViewItem>
+                </ListView>
+            </Grid>
 
-            <ListView x:Name="Nav" SelectionMode="Single" SelectionChanged="OnNavChanged"
-                      AutomationProperties.Name="Navigation" VerticalAlignment="Top" ItemContainerStyle="{StaticResource NavItemStyle}">
-                <ListViewItem Tag="0" AutomationProperties.Name="Material"><local:NavLabel Glyph="&#xE790;" Text="Material" /></ListViewItem>
-                <ListViewItem Tag="1" AutomationProperties.Name="Shape"><local:NavLabel Glyph="&#xE7C9;" Text="Shape" /></ListViewItem>
-                <ListViewItem Tag="2" AutomationProperties.Name="Taskbar"><local:NavLabel Glyph="&#xE718;" Text="Taskbar" /></ListViewItem>
-                <ListViewItem Tag="10" AutomationProperties.Name="Start menu"><local:NavLabel Glyph="&#xE8FC;" Text="Start menu" Sub="True" /></ListViewItem>
-                <ListViewItem Tag="11" AutomationProperties.Name="Tray"><local:NavLabel Glyph="&#xE70E;" Text="Tray" Sub="True" /></ListViewItem>
-                <ListViewItem Tag="14" AutomationProperties.Name="Input method">
-                    <local:NavLabel Glyph="&#xE765;" Text="Input method" Sub="True" />
-                </ListViewItem>
-                <ListViewItem Tag="12" AutomationProperties.Name="Status bar"><local:NavLabel Glyph="&#xE701;" Text="Status bar" Sub="True" /></ListViewItem>
-                <ListViewItem Tag="13" AutomationProperties.Name="Time"><local:NavLabel Glyph="&#xE823;" Text="Time" Sub="True" /></ListViewItem>
-                <ListViewItem Tag="3" AutomationProperties.Name="Notifications">
-                    <local:NavLabel Glyph="&#xEA8F;" Text="Notifications" Sub="True" />
-                </ListViewItem>
-                <ListViewItem Tag="4" AutomationProperties.Name="Widgets"><local:NavLabel Glyph="&#xE8A9;" Text="Widgets" /></ListViewItem>
-                <ListViewItem Tag="5" AutomationProperties.Name="Stage Manager"><local:NavLabel Glyph="&#xE7C4;" Text="Stage Manager" /></ListViewItem>
-                <ListViewItem Tag="6" AutomationProperties.Name="Displays"><local:NavLabel Glyph="&#xE7F4;" Text="Displays" /></ListViewItem>
-                <ListViewItem Tag="7" AutomationProperties.Name="System"><local:NavLabel Glyph="&#xE770;" Text="System" /></ListViewItem>
-                <ListViewItem Tag="8" AutomationProperties.Name="Design language" Margin="0,18,0,2">
-                    <local:NavLabel Glyph="&#xE8D2;" Text="Design language" />
-                </ListViewItem>
-                <ListViewItem Tag="9" AutomationProperties.Name="About"><local:NavLabel Glyph="&#xE946;" Text="About" /></ListViewItem>
-            </ListView>
-
-            <StackPanel Grid.Row="1" Spacing="4" Margin="10,0,6,0">
+            <StackPanel x:Name="SidebarFooter" VerticalAlignment="Bottom" Spacing="4" Margin="10,0,18,18">
                 <Button x:Name="UpdateAvailableButton" Content="Update available" Visibility="Collapsed"
-                        HorizontalAlignment="Stretch" Margin="0,0,0,12"
+                        HorizontalAlignment="Stretch" Margin="0,0,0,10"
                         Style="{StaticResource PrimaryButtonStyle}" Click="OnOpenUpdate"
                         AutomationProperties.Name="Update available; view update" />
                 <Grid ColumnSpacing="8">
@@ -294,6 +301,9 @@
                                                     <CheckBox Content="{x:Bind OptionTitle}" IsChecked="{x:Bind OptionOn, Mode=TwoWay}"
                                                               IsEnabled="{x:Bind IsOn, Mode=OneWay}" Visibility="{x:Bind OptionVisibility}"
                                                               ToolTipService.ToolTip="{x:Bind OptionNote}" MinWidth="0" />
+                                                    <CheckBox Content="{x:Bind Option2Title}" IsChecked="{x:Bind Option2On, Mode=TwoWay}"
+                                                              IsEnabled="{x:Bind IsOn, Mode=OneWay}" Visibility="{x:Bind Option2Visibility}"
+                                                              ToolTipService.ToolTip="{x:Bind Option2Note}" MinWidth="0" />
                                                     <ToggleSwitch Style="{StaticResource SwitchStyle}" IsOn="{x:Bind IsOn, Mode=TwoWay}"
                                                                   AutomationProperties.Name="{x:Bind Title, Mode=OneWay}" />
                                                 </StackPanel>
@@ -354,6 +364,9 @@
                             </Grid>
                         </Border>
                     </StackPanel>
+
+                    <!-- ==== Menu bar: the strip at the top of the screen over the previews' photo, and its kept apps ==== -->
+                    <local:MenuBarPage x:Name="MainMenuBar" Visibility="Collapsed" />
 
                     <!-- ==== Widgets: the desktop's layout, and the gallery ==== -->
                     <StackPanel x:Name="MainWidgets" Visibility="Collapsed" Spacing="26">
@@ -551,6 +564,12 @@
                                 <TextBlock Text="Show on the bar" Style="{StaticResource SectionStyle}" />
                                 <local:ToggleTile x:Name="RunningSwitch" Title="Running apps" SwitchName="Show running apps" Toggled="OnRunningToggled"
                                                   Flat="True" Note="After pinned apps, other running apps appear with a small dot below." />
+                                <local:ToggleTile x:Name="TaskbarAppVolumeSwitch" Title="Per-app volume on the taskbar"
+                                                  SwitchName="Per-app volume on the taskbar" Toggled="OnTaskbarAppVolumeToggled" Flat="True"
+                                                  Note="Scroll on an app icon to change its volume; Ctrl+click mutes it." />
+                                <StackPanel x:Name="TaskbarAppVolumeOptions" Visibility="Collapsed">
+                                    <StackPanel x:Name="TaskbarAppVolumeRows" />
+                                </StackPanel>
                                 <local:ToggleTile x:Name="ClickWindowPickerSwitch" Title="Click opens window picker"
                                                   SwitchName="Click opens window picker" Toggled="OnClickWindowPickerToggled" Flat="True"
                                                   Note="Left-clicking a multi-window app icon opens its window previews instead of cycling through windows." />
@@ -679,6 +698,8 @@
                                                   SwitchName="Clock shows seconds" Toggled="OnClockSecondsToggled" Flat="True" />
                             </StackPanel>
                         </StackPanel>
+                        <!-- The menu bar: on, its look, its entries -->
+                        <local:MenuBarInspector x:Name="SideMenuBar" Visibility="Collapsed" />
                         <!-- Notifications: the bell, how long, what they show, where from -->
                         <StackPanel x:Name="SideNotify" Style="{StaticResource InspectorPageStyle}" Visibility="Collapsed">
                             <StackPanel>

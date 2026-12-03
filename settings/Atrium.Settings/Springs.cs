@@ -15,6 +15,10 @@ public sealed partial class KnobFace : Grid
 {
     private ToggleSwitch? _owner;
     private Visual? _visual;
+    private TranslateTransform? _knob;
+    private UIElement? _trackOn;
+    private VisualStateGroup? _toggles;
+    private long _knobWatch;
     private bool _pressed;
     private readonly PointerEventHandler _down, _up;
 
@@ -38,7 +42,34 @@ public sealed partial class KnobFace : Grid
         owner.AddHandler(PointerCanceledEvent, _up, true);
         owner.AddHandler(PointerCaptureLostEvent, _up, true);
         owner.Toggled += OnToggled;
+        // A drag (or a hold that drifts) puts the switch in Dragging, which drops On's accent track:
+        // the track follows the knob instead, so a switch that is on does not blink grey.
+        if (Parent is FrameworkElement { RenderTransform: TranslateTransform knob, Parent: Panel root })
+        {
+            _knob = knob;
+            _trackOn = root.Children.OfType<FrameworkElement>().FirstOrDefault(x => x.Name == "TrackOn");
+            _knobWatch = knob.RegisterPropertyChangedCallback(TranslateTransform.XProperty, (_, _) => FollowKnob());
+            FollowKnob();
+            // Dragging has no knob offset of its own: until the drag moves it, the knob would fall back
+            // to its local X (0, the off side). It starts where it rests.
+            _toggles = VisualStateManager.GetVisualStateGroups(root).FirstOrDefault(g => g.Name == "ToggleStates");
+            _toggles?.CurrentStateChanging += OnToggleState;
+        }
     }
+
+    private void OnToggleState(object sender, VisualStateChangedEventArgs e)
+    {
+        if (e.NewState?.Name == "Dragging" && _knob != null && _owner != null)
+            _knob.X = _owner.IsOn ? KnobTravel : 0;
+    }
+
+    private void FollowKnob()
+    {
+        if (_knob == null || _trackOn == null) return;
+        _trackOn.Opacity = Math.Clamp(_knob.X / KnobTravel, 0, 1);
+    }
+
+    private const double KnobTravel = 18; // SwitchStyle: the On state's knob offset
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
@@ -49,6 +80,11 @@ public sealed partial class KnobFace : Grid
         _owner.RemoveHandler(PointerCaptureLostEvent, _up);
         _owner.Toggled -= OnToggled;
         _owner = null;
+        _knob?.UnregisterPropertyChangedCallback(TranslateTransform.XProperty, _knobWatch);
+        _knob = null;
+        _trackOn = null;
+        _toggles?.CurrentStateChanging -= OnToggleState;
+        _toggles = null;
     }
 
     // Anchored on the side it rests on, it grows towards the other side.

@@ -66,6 +66,8 @@ internal sealed partial class BarSettings
             ["barFullscreenHide"] = BarFullscreenHide,
             ["barEdge"] = BarEdge,
             ["statusStyle"] = StatusStyle,
+            ["menuBar"] = MenuBar,
+            ["menuBarStyle"] = MenuBarStyle,
             ["dockDisplayMode"] = DockDisplayMode,
             ["dockDisplayDelay"] = DockDisplayDelay,
             ["dockDisplay"] = DockDisplay,
@@ -74,6 +76,8 @@ internal sealed partial class BarSettings
             ["taskbarRightPrimaryOnly"] = TaskbarRightPrimaryOnly,
             ["windowsContextMenu"] = WindowsContextMenu,
             ["clickWindowPicker"] = ClickWindowPicker,
+            ["taskbarAppVolume"] = TaskbarAppVolume,
+            ["taskbarAppVolumeStep"] = TaskbarAppVolumeStep,
             ["notifyTimeout"] = NotifyTimeout,
             ["notifyAlways"] = NotifyAlways,
             ["notifyPlacement"] = NotifyPlacement,
@@ -84,6 +88,7 @@ internal sealed partial class BarSettings
             ["notifyListener"] = NotifyListener,
             ["notifyWeChat"] = NotifyWeChat,
             ["wechatBlockOfficial"] = WeChatBlockOfficial,
+            ["wechatReadDb"] = WeChatReadDb,
             ["notifyFeishu"] = NotifyFeishu,
             ["notifyQQ"] = NotifyQQ,
             ["notifyWeCom"] = NotifyWeCom,
@@ -96,13 +101,16 @@ internal sealed partial class BarSettings
             ["widgetsOnRight"] = WidgetsOnRight,
             ["widgetBackdrop"] = WidgetBackdrop,
             ["stageManager"] = StageManager,
+            ["stageDisplayMode"] = StageDisplayMode,
             ["stageOnRight"] = StageOnRight,
+            ["stageOuterEdge"] = StageOuterEdge,
             ["stageAutoHide"] = StageAutoHide,
             ["stageMinimize"] = StageMinimize,
             ["stageDragMerge"] = StageDragMerge,
             ["stageAvoid"] = StageAvoid,
             ["stageCloseButton"] = StageCloseButton,
             ["stageScrollWrap"] = StageScrollWrap,
+            ["stageNotFullscreen"] = StageNotFullscreen,
             ["widgetMaterial"] = WidgetMaterial,
             ["hideTaskbar"] = HideTaskbar,
             ["hideTaskbarKeepWindow"] = HideTaskbarKeepWindow,
@@ -129,22 +137,41 @@ internal sealed partial class BarSettings
         o["folderStacks"] = ToStringArray(FolderStacks);
         o["folderStackFiles"] = ToStringArray(FolderStackFiles);
         o["controlModules"] = ToStringArray(ControlModules);
+        o["menuBarItems"] = ToStringArray(MenuBarItems);
         if (StartSize.Length > 0)
             o["startSize"] = StartSize;
         if (StartIcon.Length > 0)
             o["startIcon"] = StartIcon;
-        if (Pins != null)
-        {
-            var a = new JsonArray();
-            foreach (var p in Pins)
-            {
-                var pin = new JsonObject { ["name"] = p.Name, ["path"] = p.Path, ["args"] = p.Args, ["aumid"] = p.Aumid };
-                if (p.MultipleWindows is bool multiple) pin["multipleWindows"] = multiple;
-                a.Add(pin);
-            }
-            o["pins"] = a;
-        }
+        if (Pins != null) o["pins"] = PinsJson(Pins);
+        o["menuBarApps"] = PinsJson(MenuBarApps);
         return o;
+    }
+
+    private static JsonArray PinsJson(IEnumerable<PinnedApp> pins)
+    {
+        var a = new JsonArray();
+        foreach (var p in pins)
+        {
+            var pin = new JsonObject { ["name"] = p.Name, ["path"] = p.Path, ["args"] = p.Args, ["aumid"] = p.Aumid };
+            if (p.MultipleWindows is bool multiple) pin["multipleWindows"] = multiple;
+            a.Add(pin);
+        }
+        return a;
+    }
+
+    // Pins as settings.json keeps them (pins, menuBarApps): entries without a path or an AUMID dropped.
+    private static List<PinnedApp> ReadPins(JsonArray arr)
+    {
+        var pins = new List<PinnedApp>();
+        foreach (var node in arr)
+        {
+            if (node is not JsonObject e) continue;
+            string PinStr(string k) => e[k] is JsonValue v && v.TryGetValue(out string? x) && x != null ? x : "";
+            bool? multiple = e["multipleWindows"] is JsonValue flag && flag.TryGetValue(out bool value) ? value : null;
+            var pin = new PinnedApp(PinStr("name"), PinStr("path"), PinStr("args"), PinStr("aumid"), multiple);
+            if (pin.Path.Length > 0 || pin.Aumid.Length > 0) pins.Add(pin);
+        }
+        return pins;
     }
 
     // Missing or malformed keys keep the values of `fallback`.
@@ -214,6 +241,7 @@ internal sealed partial class BarSettings
         s.NotifyListener = v1 ? f.NotifyListener : Flag("notifyListener", f.NotifyListener);
         s.NotifyWeChat = Flag("notifyWeChat", f.NotifyWeChat);
         s.WeChatBlockOfficial = Flag("wechatBlockOfficial", f.WeChatBlockOfficial);
+        s.WeChatReadDb = Flag("wechatReadDb", f.WeChatReadDb);
         s.NotifyFeishu = Flag("notifyFeishu", f.NotifyFeishu);
         s.NotifyQQ = Flag("notifyQQ", f.NotifyQQ);
         s.NotifyWeCom = Flag("notifyWeCom", f.NotifyWeCom);
@@ -227,13 +255,17 @@ internal sealed partial class BarSettings
         string widgetBackdrop = Str("widgetBackdrop", f.WidgetBackdrop);
         s.WidgetBackdrop = widgetBackdrop == "wallpaper" ? "wallpaper" : "desktop";
         s.StageManager = Flag("stageManager", f.StageManager);
+        string stageDisplayMode = Str("stageDisplayMode", f.StageDisplayMode);
+        s.StageDisplayMode = stageDisplayMode == "all" ? "all" : "desktop";
         s.StageOnRight = Flag("stageOnRight", f.StageOnRight);
+        s.StageOuterEdge = Flag("stageOuterEdge", f.StageOuterEdge);
         s.StageAutoHide = Flag("stageAutoHide", f.StageAutoHide);
         s.StageMinimize = Flag("stageMinimize", f.StageMinimize);
         s.StageDragMerge = Flag("stageDragMerge", f.StageDragMerge);
         s.StageAvoid = Flag("stageAvoid", f.StageAvoid);
         s.StageCloseButton = Flag("stageCloseButton", f.StageCloseButton);
         s.StageScrollWrap = Flag("stageScrollWrap", f.StageScrollWrap);
+        s.StageNotFullscreen = Flag("stageNotFullscreen", f.StageNotFullscreen);
         s.StageExcluded = ReadStringArray(o, "stageExcluded", f.StageExcluded);
         ReadExtrasJson(o, s, f);
         string widgetMaterial = Str("widgetMaterial", f.WidgetMaterial);
@@ -260,6 +292,8 @@ internal sealed partial class BarSettings
         s.TaskbarRightPrimaryOnly = Flag("taskbarRightPrimaryOnly", f.TaskbarRightPrimaryOnly);
         s.WindowsContextMenu = Flag("windowsContextMenu", f.WindowsContextMenu);
         s.ClickWindowPicker = Flag("clickWindowPicker", f.ClickWindowPicker);
+        s.TaskbarAppVolume = Flag("taskbarAppVolume", f.TaskbarAppVolume);
+        s.TaskbarAppVolumeStep = Math.Round(Math.Clamp(Num("taskbarAppVolumeStep", f.TaskbarAppVolumeStep), 1, 20), MidpointRounding.AwayFromZero);
         string placement = Str("notifyPlacement", f.NotifyPlacement);
         s.NotifyPlacement = NotifyCorners.Contains(placement) ? placement : "dock";
         string textColor = Str("textColor", f.TextColor);
@@ -275,24 +309,19 @@ internal sealed partial class BarSettings
         s.Language = !LocalizationValidation.ValidTag(language) ? "auto" : language == "zh" ? "zh-Hans" : language;
         string statusStyle = Str("statusStyle", f.StatusStyle);
         s.StatusStyle = statusStyle == "icons" ? "icons" : "ring";
+        s.MenuBar = Flag("menuBar", f.MenuBar);
+        string menuBarStyle = Str("menuBarStyle", f.MenuBarStyle);
+        s.MenuBarStyle = menuBarStyle is "dark" or "transparent" or "system" ? menuBarStyle : "light";
+        var menuBarItems = ReadStringArray(o, "menuBarItems", f.MenuBarItems);
+        s.MenuBarItems = [.. MenuBarItemIds.Where(menuBarItems.Contains)];
         // Known modules only, each once, in the order given; the night light module that was is dark mode now.
         s.ControlModules = [.. ReadStringArray(o, "controlModules", f.ControlModules).Select(id => id == "nightlight" ? "darkmode" : id)
             .Where(ControlModuleIds.Contains).Distinct()];
         s.Pins = f.Pins == null ? null : [.. f.Pins];
-        if (o?["pins"] is JsonArray arr)
-        {
-            var pins = new List<PinnedApp>();
-            foreach (var node in arr)
-            {
-                if (node is not JsonObject e) continue;
-                string PinStr(string k) => e[k] is JsonValue v && v.TryGetValue(out string? x) && x != null ? x : "";
-                bool? multiple = e["multipleWindows"] is JsonValue flag && flag.TryGetValue(out bool value) ? value : null;
-                var pin = new PinnedApp(PinStr("name"), PinStr("path"), PinStr("args"), PinStr("aumid"), multiple);
-                if (pin.Path.Length > 0 || pin.Aumid.Length > 0) pins.Add(pin);
-            }
-            s.Pins = pins;
-        }
+        if (o?["pins"] is JsonArray arr) s.Pins = ReadPins(arr);
         if (s.Pins is { Count: > 64 }) s.Pins.RemoveRange(64, s.Pins.Count - 64);
+        s.MenuBarApps = o?["menuBarApps"] is JsonArray menuApps ? ReadPins(menuApps) : [.. f.MenuBarApps];
+        if (s.MenuBarApps.Count > MaxMenuBarApps) s.MenuBarApps.RemoveRange(MaxMenuBarApps, s.MenuBarApps.Count - MaxMenuBarApps);
         s.Clamp();
         return s;
     }

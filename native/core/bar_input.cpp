@@ -1,6 +1,6 @@
 #include "bar.h"
-#include "bar_entries.h"
 #include "clock.h"
+#include "localization.h"
 #include "render/ui_font.h"
 #include "shell/task_rules.h"
 #include "ui/surface.h"
@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace atrium {
 
@@ -82,6 +83,7 @@ void Bar::HandleMouseMove(HWND h, WPARAM w, POINT pt)
     const bool crossed = (scene_.pointerY < scene_.bar.top) != (float(pt.y) < scene_.bar.top);
     if (hover != scene_.hoverKey || (magnify && (scene_.pointerX != float(pt.x) || crossed))) {
         if (hover != scene_.hoverKey) {
+            appVolumeWheel_.Reset();
             scene_.hoverKey = hover;
             // With a preview up, the next app's windows follow the pointer without the tooltip's delay.
             const bool quick = previewShown_ || (previewOpen && previewOpen());
@@ -100,6 +102,7 @@ void Bar::HandleMouseMove(HWND h, WPARAM w, POINT pt)
 bool Bar::HandleInputTimer(HWND h, WPARAM w)
 {
     switch (w) {
+    case kAudioFeedbackTimer: HideTooltip(); return true;
     case kDisplayTimer: WatchDisplays(); return true;
     case kCoverTimer:
         KillTimer(h, kCoverTimer);
@@ -158,6 +161,8 @@ void Bar::HandleButtonUp(UINT m, WPARAM w, POINT pt)
     Publish();
     if (!same)
         return;
+    if (m == WM_LBUTTONUP && (w & MK_CONTROL) && !(w & MK_SHIFT) && HandleAppAudio(key, 0, true))
+        return;
     // Shift+click starts a new instance, as on the Windows taskbar.
     const bool launch = m == WM_MBUTTONUP || (w & MK_SHIFT);
     if (IsEntry(key)) {
@@ -175,6 +180,22 @@ void Bar::HandleButtonUp(UINT m, WPARAM w, POINT pt)
             Bounce(key);
         (launch ? onLaunch : onActivate)(key);
     }
+}
+
+// A click on one of the bar's own entries: what it opens, above its rectangle.
+void Bar::ClickEntry(const std::wstring& key)
+{
+    const RECT anchor = EntryRect(key);
+    if (key == kMoreKey && onOverflow)
+        onOverflow(hidden_, anchor);
+    for (auto [k, f] : {std::pair{kStartKey, &onStartClick}, {kNotifyKey, &onNotifyClick}, {kTrayKey, &onTrayClick}, {kStatusKey, &onStatusClick}})
+        if (key == k && *f)
+            (*f)(anchor);
+    for (auto [k, f] : {std::pair{kClockKey, &onClockClick}, {kDesktopKey, &onDesktopClick}, {kImeKey, &onImeClick}})
+        if (key == k && *f)
+            (*f)();
+    if ((key == kLaunchpadKey || key == kMusicKey || key == kStacksKey) && onExtraClick)
+        onExtraClick(key, anchor);
 }
 
 void Bar::HandleCaptureChanged(HWND h, LPARAM l)
@@ -195,10 +216,23 @@ void Bar::HandleMouseWheel(HWND h, WPARAM w, LPARAM l)
     onInteract();
     POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     ScreenToClient(h, &p);
-    const int notches = GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
-    const std::wstring over = notches ? HitTest(LayoutPoint(p)) : std::wstring();
-    if (over == kStatusKey && onStatusWheel)
-        onStatusWheel(notches);
+    const std::wstring over = HitTest(LayoutPoint(p));
+    if (dragging_ || !pressed_.empty()) {
+        appVolumeWheel_.Reset();
+        return;
+    }
+    if (over == kStatusKey) {
+        appVolumeWheel_.Reset();
+        const int notches = GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
+        if (notches && onStatusWheel)
+            onStatusWheel(notches);
+    } else if (settings_.taskbarAppVolume && !IsEntry(over)) {
+        const int notches = appVolumeWheel_.Add(over, GET_WHEEL_DELTA_WPARAM(w));
+        if (notches)
+            HandleAppAudio(over, notches * static_cast<int>(settings_.taskbarAppVolumeStep), false);
+    } else {
+        appVolumeWheel_.Reset();
+    }
 }
 
 void Bar::HandleRightButtonUp(HWND h, POINT pt)
@@ -230,6 +264,7 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     switch (m) {
+    case WM_BAR_AUDIO: ReceiveAppAudio(); return 0;
     case WM_BAR_LAYOUT: {
         layoutPending_ = false;
         const HMONITOR beforeMon = hmonitor_;
@@ -252,6 +287,7 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
             return 0;
         break;
     case WM_MOUSELEAVE:
+        appVolumeWheel_.Reset();
         tracking_ = false;
         HideTooltip();
         if (!dragging_) {
@@ -313,7 +349,6 @@ void Bar::BeginDrag(POINT pt)
     grabDx_ = pressPt_.x - int((plate.left + plate.right) / 2);
     dragX_ = pt.x;
     scene_.pressedKey.clear();
-    HideTooltip();
     Relayout();
 }
 
@@ -501,10 +536,74 @@ bool Bar::ShowPreviewFor(const std::wstring& key)
     return true;
 }
 
+std::wstring FormatNetworkTooltip(const SystemStatus& st)
+{
+    auto wifiLine = [](const std::wstring& n, int s) { return s >= 0 ? TrFormat(L"Wi-Fi %s · signal %d%%", n.c_str(), s) : TrFormat(L"Wi-Fi %s", n.c_str()); };
+    if (st.links.size() < 2)
+        return !st.connected ? (st.airplane ? Tr(L"Airplane mode") : Tr(L"No network")) : st.wifi ? wifiLine(st.network, st.signal) : st.network;
+    std::wstring out;
+    size_t n = 0;
+    auto add = [&](bool primary) {
+        for (const auto& l : st.links)
+            if (l.primary == primary && n < 3) {
+                const std::wstring& name = l.network.empty() ? l.alias : l.network;
+                out += (n++ ? L"\n" : L"") + (l.kind == NetworkLink::Kind::Wifi ? wifiLine(name, l.signal) : name);
+            }
+    };
+    add(true);
+    add(false);
+    return st.links.size() > 3 ? out + L'\n' + TrFormat(L"+%d more", int(st.links.size() - 3)) : out;
+}
+
+std::wstring Bar::TooltipText(const std::wstring& key) const
+{
+    if (key == kStartKey)
+        return Tr(L"Start");
+    if (key == kLaunchpadKey)
+        return Tr(L"Launchpad");
+    if (key == kMusicKey)
+        return musicTip_.empty() ? std::wstring(Tr(L"Now Playing")) : musicTip_;
+    if (key == kStacksKey)
+        return Tr(L"File Stacks");
+    if (key == kNotifyKey) {
+        if (dnd_)
+            return unread_ ? TrFormat(L"%d unread notifications · Do Not Disturb", int(unread_)) : Tr(L"Notifications · Do Not Disturb");
+        return unread_ ? TrFormat(L"%d unread notifications", int(unread_)) : Tr(L"Notifications");
+    }
+    if (key == kTrayKey)
+        return Tr(L"Tray");
+    if (key == kImeKey)
+        return Tr(L"Input method");
+    if (key == kDesktopKey)
+        return Tr(L"Show Desktop");
+    if (key == kStatusKey) {
+        const SystemStatus& st = status_;
+        std::wstring net = FormatNetworkTooltip(st);
+        std::wstring more;
+        if (st.battery)
+            more = st.charging ? TrFormat(L"\nBattery %d%% · plugged in", st.batteryPercent) : TrFormat(L"\nBattery %d%%", st.batteryPercent);
+        if (st.audio)
+            more += st.muted ? Tr(L"\nMuted") : TrFormat(L"\nVolume %d%%", st.volume);
+        return net + more;
+    }
+    if (key == kMoreKey)
+        return TrFormat(L"%d more apps", int(hidden_.size()));
+    if (key == kClockKey) {
+        wchar_t buf[128] = {};
+        GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_LONGDATE, nullptr, nullptr, buf, 128, nullptr);
+        return buf;
+    }
+    for (const auto& t : items_)
+        if (t.key == key)
+            return t.windows.size() > 1 ? TrFormat(L"%s · %d windows", t.name.c_str(), int(t.windows.size())) : t.name;
+    return {};
+}
+
 void Bar::ShowTooltip()
 {
     const std::wstring& key = scene_.hoverKey;
-    if (ShowPreviewFor(key))
+    const bool audio = settings_.taskbarAppVolume && key == audioFeedbackKey_ && !audioFeedbackText_.empty();
+    if (!audio && ShowPreviewFor(key))
         return; // an app with windows: their preview stands in for the tooltip
     auto hit = std::ranges::find_if(hits_, [&](const Hit& h) { return h.key == key; });
     const int rise = scene_.magnify > 1.001f ? rise_ : 0;
@@ -515,7 +614,7 @@ void Bar::ShowTooltip()
         if (onPreviewClose)
             onPreviewClose();
     }
-    std::wstring text = TooltipText(key);
+    std::wstring text = audio ? audioFeedbackText_ : TooltipText(key);
     if (hit == hits_.end() || text.empty()) {
         tooltip_->Hide(false);
         return;
@@ -579,6 +678,10 @@ void Bar::ShowTooltip()
 
 void Bar::HideTooltip()
 {
+    audioFeedbackKey_.clear();
+    audioFeedbackText_.clear();
+    audioRequest_ = 0;
+    KillTimer(input_, kAudioFeedbackTimer);
     KillTimer(input_, kTooltipTimer);
     if (previewShown_) {
         previewShown_ = false;

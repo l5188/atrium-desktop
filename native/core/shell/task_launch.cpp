@@ -474,7 +474,9 @@ void RaiseTaskWindow(HWND h, HWND ui, UINT restoreMsg, const std::function<void(
         case WindowRestoreMethod::AsyncRestore: ShowWindowAsync(h, SW_RESTORE); break;
         case WindowRestoreMethod::AsyncShowMaximized: ShowWindowAsync(h, SW_SHOWMAXIMIZED); break;
         }
-        if (IsIconic(h)) {
+        // Not up yet, or up but not yet back in its place (Settling): brought to front once it is.
+        RECT now{};
+        if (IsIconic(h) || (GetWindowRect(h, &now) && AtMinimizedSpot(now))) {
             if (onUi) {
                 if (deferActivate)
                     deferActivate(h);

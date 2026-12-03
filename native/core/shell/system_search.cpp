@@ -84,6 +84,42 @@ void ReadShellTools(REFKNOWNFOLDERID folderId, bool controlPanel, std::vector<Ca
     }
 }
 
+// Windows' places, as File Explorer's navigation pane shows them: named and drawn by Windows, opened by their
+// documented shell: names.
+void ReadPlaces(std::vector<CatalogApp>& apps)
+{
+    struct Place {
+        const KNOWNFOLDERID* folder;
+        const wchar_t* shellName;
+    };
+    constexpr Place kPlaces[] = {
+        {&FOLDERID_ComputerFolder, L"shell:MyComputerFolder"},
+        {&FOLDERID_RecycleBinFolder, L"shell:RecycleBinFolder"},
+        {&FOLDERID_NetworkFolder, L"shell:NetworkPlacesFolder"},
+        {&FOLDERID_ControlPanelFolder, L"shell:ControlPanelFolder"},
+        {&FOLDERID_UsersLibraries, L"shell:Libraries"},
+        {&FOLDERID_Profile, L"shell:Profile"},
+        {&FOLDERID_Desktop, L"shell:Desktop"},
+        {&FOLDERID_Downloads, L"shell:Downloads"},
+        {&FOLDERID_Documents, L"shell:Personal"},
+        {&FOLDERID_Pictures, L"shell:My Pictures"},
+        {&FOLDERID_Music, L"shell:My Music"},
+        {&FOLDERID_Videos, L"shell:My Video"},
+    };
+    for (const Place& place : kPlaces) {
+        winrt::com_ptr<IShellItem> item;
+        if (FAILED(SHGetKnownFolderItem(*place.folder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(item.put()))))
+            continue;
+        CatalogApp app;
+        app.name = ShellName(item.get(), SIGDN_NORMALDISPLAY);
+        if (app.name.empty())
+            continue;
+        app.id = app.target = place.shellName;
+        app.system = app.searchOnly = true;
+        apps.push_back(std::move(app));
+    }
+}
+
 bool SameLaunch(const CatalogApp& a, const CatalogApp& b)
 {
     if (_wcsicmp(a.id.c_str(), b.id.c_str()) == 0)
@@ -101,6 +137,7 @@ std::vector<CatalogApp> ReadSystemSearchApps()
     ReadShellTools(FOLDERID_ControlPanelFolder, true, apps);
     ReadShellTools(FOLDERID_CommonAdminTools, false, apps);
     ReadShellTools(FOLDERID_AdminTools, false, apps);
+    ReadPlaces(apps);
     // Recovery entries for systems without a populated settings index or Tools shortcuts.
     wchar_t directory[MAX_PATH]{};
     UINT length = GetWindowsDirectoryW(directory, MAX_PATH);
@@ -155,7 +192,10 @@ void MergeSystemSearchApps(std::vector<CatalogApp>& apps, const std::vector<Cata
 LaunchRequest CatalogLaunchRequest(const CatalogApp& app)
 {
     LaunchRequest req;
-    if (app.searchOnly && !app.aumid.empty()) {
+    if (app.searchOnly && app.id.starts_with(L"shell:")) { // a Windows place (ReadPlaces)
+        req.target = app.id;
+        req.kind = LaunchTargetKind::Uri;
+    } else if (app.searchOnly && !app.aumid.empty()) {
         req.target = app.aumid;
         req.parameters = app.args;
         req.kind = LaunchTargetKind::AppUserModelId;

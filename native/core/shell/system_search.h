@@ -18,6 +18,8 @@ void MergeSystemSearchApps(std::vector<CatalogApp>& apps, const std::vector<Cata
 LaunchRequest CatalogLaunchRequest(const CatalogApp& app);
 std::wstring SystemSearchIconTarget(const CatalogApp& app);
 std::wstring MainSettingsAliases(std::wstring_view page);
+// A settings page's public ms-settings: URI, or empty when it has none (such a page is not offered).
+std::wstring SettingsPageUri(std::wstring_view page);
 bool IsPrimarySystemSearchApp(const CatalogApp& app);
 void DeduplicateSystemSearchResults(std::vector<CatalogApp>& apps);
 // A hidden result also hides its equivalent system aliases, including aliases

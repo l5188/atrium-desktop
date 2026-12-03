@@ -11,9 +11,13 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+
+#include <winrt/Windows.Data.Json.h>
 
 namespace atrium {
 
@@ -33,11 +37,14 @@ public:
     // A change made by the core itself (e.g. pinning from the bar's menu):
     // applied to the saved settings and to the current preview, then written.
     bool Modify(const std::function<void(Settings&)>& change);
+    // The apps Launchpad chose for a pick-apps request (`reply`: the pick-result answer). UI thread.
+    void FinishPick(uint64_t id, std::string reply);
 
 private:
     void Run();
     void Serve(HANDLE pipe);
     std::string Handle(const std::string& request);
+    std::optional<std::string> HandlePick(const std::wstring& op, const winrt::Windows::Data::Json::JsonObject& o);
     void SetCurrent(const Settings& s);
     bool Save(const Settings& s, std::wstring* warning = nullptr, std::wstring* error = nullptr) const;
     std::wstring EffectiveSettingsPath() const;
@@ -54,6 +61,10 @@ private:
     uint64_t revision_ = 1;
     HANDLE quit_;
     std::atomic_bool ready_ = false;
+    // pick-apps: each pick's answer once Launchpad has one (nullopt meanwhile), until asked for.
+    std::mutex pickLock_;
+    uint64_t pickSeq_ = 0;
+    std::map<uint64_t, std::optional<std::string>> picks_;
     std::thread thread_;
 };
 

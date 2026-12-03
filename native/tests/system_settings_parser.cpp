@@ -1,89 +1,105 @@
 #include "shell/system_search.h"
 
+#include <gtest/gtest.h>
 #include <shlwapi.h>
 #include <winrt/base.h>
 
-#include <iostream>
+#include <string>
 
 using namespace atrium;
 using namespace atrium::system_search_detail;
 
 namespace {
-int g_failures = 0;
 
-void CheckDestination(const std::string& identity, const std::wstring& arguments, const char* message)
+std::vector<CatalogApp> Parse(const std::string& body, const SettingNames& names = {})
 {
-    const std::string xml = "<PCSettings><SearchableContent><Filename>ParserTest</Filename><SettingIdentity>" + identity +
-                            "</SettingIdentity><SettingInformation><Description>Test settings</Description>"
-                            "</SettingInformation></SearchableContent></PCSettings>";
+    const std::string xml = "<PCSettings>" + body + "</PCSettings>";
     winrt::com_ptr<IStream> stream;
     stream.attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(xml.data()), UINT(xml.size())));
-    const auto apps = ReadSettingsXml(stream.get(), {}, L"C:\\Windows");
-    if (apps.size() != 1 || apps.front().aumid != kSettingsApp || apps.front().args != arguments) {
-        std::cerr << "FAIL: " << message << '\n';
-        ++g_failures;
-    }
+    return ReadSettingsXml(stream.get(), names, L"C:\\Windows");
 }
 
-void CheckNodePaths()
+std::string Entry(const std::string& file, const std::string& identity, const std::string& description)
 {
-    CheckDestination(R"xml(<SettingPaths><Path>
-        <Node Type="Page">SettingsPagePowerAndBattery</Node>
-        <Node Type="Group">SettingsGroup_PowerAndBattery</Node>
-        <Node Type="Group">BatterySaver_UsagePage_AppsBreakdown</Node>
-        <Node Type="Setting">BatteryUsageDetails</Node>
-        </Path></SettingPaths>)xml",
-                     L"page=SettingsPagePowerAndBattery&target=BatterySaver_UsagePage_AppsBreakdown",
-                     "Nested groups select the most specific group, not its parent or a Setting node");
-    CheckDestination(R"xml(<SettingPaths><Path>
-        <Node Type="PageGroup">UnrelatedPageGroup</Node>
-        <Node Type="Page">SettingsPageAudio</Node>
-        <Node Type="Setting">UnrelatedSetting</Node>
-        <Node Type="FutureKind">UnrelatedFutureNode</Node>
-        <Node>UntypedNode</Node>
-        </Path></SettingPaths>)xml",
-                     L"page=SettingsPageAudio", "Unsupported Node kinds do not become a target group");
-    CheckDestination(R"xml(<SettingPaths>
-        <Path><Node Type="Page">SettingsPageAudio</Node></Path>
-        <Path><Node Type="Page">SettingsPageDevices</Node><Node Type="Group">DevicesGroup</Node></Path>
-        </SettingPaths>)xml",
-                     L"page=SettingsPageAudio", "A later path cannot add its group to the first page-only destination");
-    CheckDestination(R"xml(<SettingPaths>
-        <Path><Node Type="Group">OrphanGroup</Node></Path>
-        <Path><Node Type="Page">SettingsPageAudio</Node><Node Type="Group">AudioGroup</Node></Path>
-        <Path><Node Type="Page">SettingsPageDevices</Node><Node Type="Group">DevicesGroup</Node></Path>
-        </SettingPaths>)xml",
-                     L"page=SettingsPageAudio&target=AudioGroup", "Select the first path with a page and keep its group isolated");
-    CheckDestination(R"xml(<SettingPaths><Path/>
-        <Path><Node Type="Page">SettingsPageAudio</Node><Node Type="Group">AudioGroup</Node><Node Type="Group"/></Path>
-        </SettingPaths>)xml",
-                     L"page=SettingsPageAudio&target=AudioGroup", "Empty paths and groups do not erase a valid destination");
+    return "<SearchableContent><Filename>" + file + "</Filename><SettingIdentity>" + identity + "</SettingIdentity><SettingInformation><Description>" +
+           description + "</Description></SettingInformation></SearchableContent>";
 }
 
-void CheckLegacyPaths()
+std::string NodePage(const std::string& page, const std::string& group = {})
 {
-    CheckDestination(R"xml(<SettingPaths><Path><PageID>SettingsPageAudio</PageID><GroupID>AudioGroup</GroupID></Path>
-        <Path><PageID>SettingsPageDevices</PageID><GroupID>DevicesGroup</GroupID></Path></SettingPaths>)xml",
-                     L"page=SettingsPageAudio&target=AudioGroup", "Legacy PageID and GroupID remain supported");
-    CheckDestination(R"xml(<SettingPaths><Path><PageID>SettingsPageAudio</PageID></Path>
-        <Path><PageID>SettingsPageDevices</PageID><GroupID>DevicesGroup</GroupID></Path></SettingPaths>)xml",
-                     L"page=SettingsPageAudio", "Legacy alternatives cannot supply a group for another page");
-    CheckDestination("<PageID>SettingsPageAudio</PageID><GroupID>AudioGroup</GroupID>", L"page=SettingsPageAudio&target=AudioGroup",
-                     "Direct SettingIdentity fields remain supported without SettingPaths");
-    CheckDestination(R"xml(<PageID>SettingsPageAudio</PageID><SettingPaths>
-        <Path><GroupID>OrphanGroup</GroupID></Path></SettingPaths>)xml",
-                     L"page=SettingsPageAudio", "An incomplete path cannot supply a group for the direct legacy page");
-    CheckDestination(R"xml(<GroupID>OrphanGroup</GroupID><SettingPaths>
-        <Path><PageID>SettingsPageAudio</PageID></Path></SettingPaths>)xml",
-                     L"page=SettingsPageAudio", "Direct legacy groups cannot leak into a selected path");
+    return "<SettingPaths><Path><Node Type=\"Page\">" + page + "</Node>" + (group.empty() ? "" : "<Node Type=\"Group\">" + group + "</Node>") +
+           "</Path></SettingPaths>";
 }
+
 } // namespace
 
-int main()
+TEST(SystemSettingsParserTest, APageOpensByItsPublicUri)
 {
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
-    CheckNodePaths();
-    CheckLegacyPaths();
-    winrt::uninit_apartment();
-    return g_failures ? 1 : 0;
+    const auto apps = Parse(Entry("AAA_SettingsPageNetworkProxy", NodePage("SettingsPageNetworkProxy"), "Proxy"));
+    ASSERT_EQ(apps.size(), 1u);
+    EXPECT_EQ(apps[0].id, L"system-setting:AAA_SettingsPageNetworkProxy");
+    EXPECT_EQ(apps[0].name, L"Proxy") << "Windows' own name for the page";
+    const auto request = CatalogLaunchRequest(apps[0]);
+    EXPECT_EQ(request.kind, LaunchTargetKind::Uri);
+    EXPECT_EQ(request.target, L"ms-settings:network-proxy");
+    EXPECT_TRUE(request.parameters.empty()) << "no private page= activation";
+}
+
+TEST(SystemSettingsParserTest, LegacyPageIdFormatIsRead)
+{
+    const auto apps = Parse(Entry("AAA_SettingsPageAudio", "<SettingPaths><Path><PageID>SettingsPageAudio</PageID></Path></SettingPaths>", "Sound"));
+    ASSERT_EQ(apps.size(), 1u);
+    EXPECT_EQ(apps[0].target, L"ms-settings:sound");
+    const auto direct = Parse(Entry("AAA_SettingsPageAudio", "<PageID>SettingsPageAudio</PageID>", "Sound"));
+    ASSERT_EQ(direct.size(), 1u) << "a direct PageID without SettingPaths";
+}
+
+TEST(SystemSettingsParserTest, SwitchesInsideAPageAreNotOffered)
+{
+    const auto apps = Parse(Entry("AAA_Proxy_Automatic_Config_Group", NodePage("SettingsPageNetworkProxy", "Proxy_Automatic_Config_Group"), "Change proxy"));
+    EXPECT_TRUE(apps.empty()) << "a group has no public way in";
+}
+
+TEST(SystemSettingsParserTest, APageWithoutAPublicUriIsNotOffered)
+{
+    EXPECT_TRUE(Parse(Entry("AAA_SettingsPageA9", NodePage("SettingsPageA9"), "Recall")).empty());
+}
+
+TEST(SystemSettingsParserTest, TheActiveIndexNamesThePage)
+{
+    const SettingNames names{true, {{L"AAA_SettingsPageAudio", {L"声音设置"}}}};
+    const auto apps = Parse(Entry("AAA_SettingsPageAudio", NodePage("SettingsPageAudio"), "Sound"), names);
+    ASSERT_EQ(apps.size(), 1u);
+    EXPECT_EQ(apps[0].name, L"声音设置");
+}
+
+TEST(SystemSettingsParserTest, ANumberedEntryNamesAPageTheIndexLacks)
+{
+    const SettingNames names{true, {{L"AAA_SettingsPageAudio-2", {L"声音"}}}};
+    const auto apps =
+        Parse(Entry("AAA_SettingsPageAudio", NodePage("SettingsPageAudio"), "") + Entry("AAA_SettingsPageAudio-2", NodePage("SettingsPageAudio"), ""), names);
+    ASSERT_EQ(apps.size(), 1u);
+    EXPECT_EQ(apps[0].name, L"声音");
+    const auto exact = Parse(Entry("AAA_SettingsPageAudio-2", NodePage("SettingsPageAudio"), "Second") +
+                             Entry("AAA_SettingsPageAudio", NodePage("SettingsPageAudio"), "Sound"));
+    ASSERT_EQ(exact.size(), 1u);
+    EXPECT_EQ(exact[0].name, L"Sound") << "the page's own entry wins over a numbered one";
+}
+
+TEST(SystemSettingsParserTest, AnUnnamedPageIsNotOffered) { EXPECT_TRUE(Parse(Entry("AAA_SettingsPageAudio", NodePage("SettingsPageAudio"), "")).empty()); }
+
+TEST(SystemSettingsParserTest, APageWhoseIdExtendsAnotherDoesNotNameIt)
+{
+    const auto apps = Parse(Entry("AAA_SettingsPageDevicesTouchpad", NodePage("SettingsPageDevices"), "Touchpad"));
+    EXPECT_TRUE(apps.empty());
+}
+
+TEST(SystemSettingsParserTest, UnsafeOrBrokenXmlPublishesNothing)
+{
+    const std::string whole = Entry("AAA_SettingsPageAudio", NodePage("SettingsPageAudio"), "Sound");
+    EXPECT_TRUE(Parse(whole.substr(0, whole.size() - 10)).empty()) << "a malformed index publishes nothing";
+    winrt::com_ptr<IStream> stream;
+    const std::string dtd = "<!DOCTYPE a [<!ENTITY x SYSTEM 'file:///C:/secret'>]><PCSettings>&x;</PCSettings>";
+    stream.attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(dtd.data()), UINT(dtd.size())));
+    EXPECT_TRUE(ReadSettingsXml(stream.get(), {}, L"C:\\Windows").empty()) << "external entities are prohibited";
 }

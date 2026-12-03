@@ -14,6 +14,10 @@
 
 namespace atrium {
 
+// The menu bar's entries (menuBarItems): Atrium at its left, then those on its right, from the left.
+inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",    L"settings", L"files",   L"ime",     L"weather",
+                                                   L"bluetooth", L"battery",  L"network", L"control", L"clock"};
+
 // The control centre's optional modules (controlModules), in the settings app's order.
 inline constexpr const wchar_t* kControlModules[] = {L"stage", L"energysaver", L"darkmode", L"hotspot", L"dnd", L"airplane"};
 
@@ -92,6 +96,11 @@ struct Settings {
     bool barFullscreenHide = true;   // always shown: a full-screen app in front (a video, F11) has the screen, the bar goes (#134)
     std::wstring barEdge = L"bottom"; // bottom | top | left | right
     std::wstring statusStyle = L"ring"; // the status entry: ring (a ring round the Wi-Fi fan) | icons (network, volume, battery)
+    // The menu bar at the top of the main display (ui/menu_bar.h), as macOS's: light | dark (acrylic) | transparent.
+    bool menuBar = false;
+    std::wstring menuBarStyle = L"light";
+    std::vector<std::wstring> menuBarItems{std::begin(kMenuBarItems), std::end(kMenuBarItems)}; // shown on its right (kMenuBarItems)
+    std::vector<PinnedApp> menuBarApps; // apps kept on the menu bar, left of its entries (max 16)
     std::vector<std::wstring> controlModules{L"stage"}; // the control centre's optional modules, in order (kControlModules)
     // One Dock, summoned at another display's bottom edge, as on macOS.
     std::wstring dockDisplayMode = L"follow"; // follow (at the active display) | primary | fixed | all
@@ -105,6 +114,8 @@ struct Settings {
     bool windowsContextMenu = true;
     // Left-clicking a multi-window taskbar icon opens its window picker instead of cycling windows.
     bool clickWindowPicker = false;
+    bool taskbarAppVolume = false; // wheel: app volume; Ctrl+left click: app mute
+    double taskbarAppVolumeStep = 2; // percentage points per wheel notch (integer, 1..20)
     // Notifications (Atrium's own cards above the bell).
     double notifyTimeout = 6;        // seconds a popup stays (3..30)
     bool notifyAlways = false;       // popups stay until dismissed (ignores notifyTimeout)
@@ -117,6 +128,7 @@ struct Settings {
     bool notifyFeishu = true;        // Feishu messages as Atrium cards (its own popup, read through UI Automation)
     bool notifyWeChat = true;        // WeChat messages as Atrium cards (its chat list, read through UI Automation)
     bool wechatBlockOfficial = false; // ... but none for its official accounts (公众号, 订阅号, 服务号)
+    bool wechatReadDb = false;        // opt-in: read WeChat 4.x's local encrypted session/contact DB in memory
     bool notifyQQ = true;            // QQ's messages (its Windows notifications; a flash without one: a plain card)
     bool notifyWeCom = true;         // WeCom's messages (a flash of its window or tray icon: a plain card)
     bool notifyDingTalk = true;      // DingTalk's messages (likewise)
@@ -132,13 +144,16 @@ struct Settings {
     std::wstring widgetBackdrop = L"desktop"; // the widgets' glass: desktop (captured live, D38) | wallpaper (the files, least work)
     // Stage Manager (ui/stage_manager.h): the app in front on the stage, the others in a strip at the side.
     bool stageManager = false;
+    std::wstring stageDisplayMode = L"desktop"; // desktop (desktopDisplay only) | all (independent per display)
     bool stageOnRight = false;       // the strip's side; left by default (the widgets take the other side)
+    bool stageOuterEdge = false;     // place each side-by-side display's strip on its outer screen edge
     bool stageAutoHide = false;      // the strip only comes out while the pointer rests on its edge of the screen
     bool stageMinimize = false;      // a window minimized on the stage goes to the strip
     bool stageDragMerge = true;      // a window released over a group in the strip joins it
     bool stageAvoid = true;          // always shown, a window taking the stage over the strip moves beside it
     bool stageCloseButton = true;    // a card in the strip shows a close button (its top right) under the pointer
     bool stageScrollWrap = true;     // scrolling the strip wraps past the last card back to the first
+    bool stageNotFullscreen = true;  // the flight layer a pixel short of the screen: not taken for a full-screen app
     // Apps Stage Manager leaves alone: their windows are never put away. Defaults cover the
     // screenshot tools whose own overlay/control bar must stay on screen while recording.
     std::vector<std::wstring> stageExcluded = DefaultStageExcluded();

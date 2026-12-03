@@ -2,6 +2,7 @@
 
 #include "localization.h"
 #include "log.h"
+#include "shell/pipe_io.h"
 #include "shell/process_integrity.h"
 #include "shell/logon_task.h"
 #include "ui/desktop_widgets.h"
@@ -18,6 +19,8 @@ namespace {
 
 constexpr int kProtocol = 1;
 constexpr DWORD kBuffer = 64 * 1024;
+constexpr size_t kMaxRequestBytes = 1024 * 1024;
+constexpr size_t kMaxReplyBytes = 4 * 1024 * 1024;
 
 std::wstring Widen(const std::string& s)
 {
@@ -78,20 +81,6 @@ std::string ConflictReply(const std::wstring& instanceId, uint64_t revision, con
     return Narrow(std::wstring(r.Stringify()));
 }
 
-// Waits for an overlapped operation or the quit event. False on quit or error.
-bool Wait(HANDLE pipe, OVERLAPPED& ov, HANDLE quit, DWORD& bytes, DWORD& error)
-{
-    HANDLE hs[] = {ov.hEvent, quit};
-    if (WaitForMultipleObjects(2, hs, FALSE, INFINITE) != WAIT_OBJECT_0) {
-        CancelIoEx(pipe, &ov);
-        GetOverlappedResult(pipe, &ov, &bytes, TRUE);
-        error = ERROR_OPERATION_ABORTED;
-        return false;
-    }
-    error = GetOverlappedResult(pipe, &ov, &bytes, FALSE) ? ERROR_SUCCESS : GetLastError();
-    return error == ERROR_SUCCESS || error == ERROR_MORE_DATA;
-}
-
 struct ScopedEvent {
     HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     ~ScopedEvent()
@@ -103,52 +92,6 @@ struct ScopedEvent {
     ScopedEvent(const ScopedEvent&) = delete;
     ScopedEvent& operator=(const ScopedEvent&) = delete;
 };
-
-struct PipeDisconnectGuard {
-    HANDLE pipe;
-    explicit PipeDisconnectGuard(HANDLE p) : pipe(p) {}
-    ~PipeDisconnectGuard() { DisconnectNamedPipe(pipe); }
-    PipeDisconnectGuard(const PipeDisconnectGuard&) = delete;
-    PipeDisconnectGuard& operator=(const PipeDisconnectGuard&) = delete;
-};
-
-bool ConnectPipe(HANDLE pipe, OVERLAPPED& ov, HANDLE quit)
-{
-    if (ConnectNamedPipe(pipe, &ov))
-        return true;
-    DWORD bytes = 0;
-    DWORD error = GetLastError();
-    if (error == ERROR_IO_PENDING)
-        return Wait(pipe, ov, quit, bytes, error);
-    return error == ERROR_PIPE_CONNECTED || error == ERROR_SUCCESS;
-}
-
-bool ReadPipeMessage(HANDLE pipe, OVERLAPPED& ov, HANDLE quit, std::string& buffer, std::string& message)
-{
-    message.clear();
-    DWORD error = 0;
-    do {
-        ResetEvent(ov.hEvent);
-        DWORD bytes = 0;
-        if (!ReadFile(pipe, buffer.data(), kBuffer, &bytes, &ov)) {
-            error = GetLastError();
-            if (error == ERROR_IO_PENDING) {
-                if (!Wait(pipe, ov, quit, bytes, error))
-                    return false;
-            } else if (error != ERROR_MORE_DATA) {
-                return false; // client gone
-            }
-        } else {
-            error = ERROR_SUCCESS;
-        }
-        message.append(buffer.data(), bytes);
-    } while (error == ERROR_MORE_DATA && message.size() < 1024 * 1024);
-    if (error == ERROR_MORE_DATA) {
-        Log(L"pipe: request exceeded 1 MB, disconnecting");
-        return false;
-    }
-    return true;
-}
 
 } // namespace
 
@@ -258,26 +201,45 @@ void SettingsServer::Run()
         winrt::uninit_apartment();
         return;
     }
+    ScopedEvent connectEvent;
+    if (!connectEvent.handle) {
+        Log(L"pipe: could not create connect event (%lu)", GetLastError());
+        winrt::uninit_apartment();
+        return;
+    }
     bool readyNotified = false;
+    HANDLE pipe = INVALID_HANDLE_VALUE;
     while (WaitForSingleObject(quit_, 0) == WAIT_TIMEOUT) {
-        // First instance only: another process cannot pre-create our pipe name.
-        HANDLE pipe =
-            CreateNamedPipeW(pipeName_.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, kBuffer, kBuffer, 0, security.Get());
         if (pipe == INVALID_HANDLE_VALUE) {
-            Log(L"pipe: CreateNamedPipe failed (%lu)", GetLastError());
-            if (WaitForSingleObject(quit_, 2000) != WAIT_TIMEOUT)
-                break;
+            // First instance only: another process cannot pre-create our pipe name.
+            pipe = CreateNamedPipeW(pipeName_.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, kBuffer, kBuffer, 0, security.Get());
+            if (pipe == INVALID_HANDLE_VALUE) {
+                Log(L"pipe: CreateNamedPipe failed (%lu)", GetLastError());
+                if (WaitForSingleObject(quit_, 2000) != WAIT_TIMEOUT)
+                    break;
+                continue;
+            }
+            ready_ = true;
+            if (!readyNotified) {
+                readyNotified = true;
+                if (host_)
+                    PostMessageW(host_, WM_ATRIUM_SERVER_READY, 0, 0);
+            }
+        }
+        OVERLAPPED ov{};
+        ov.hEvent = connectEvent.handle;
+        const PipeConnectResult conn = ConnectPipeOverlapped(pipe, ov, quit_);
+        if (conn == PipeConnectResult::Cancelled)
+            break;
+        if (conn == PipeConnectResult::ClientClosedEarly)
+            continue;
+        if (conn == PipeConnectResult::Error) {
+            CloseHandle(pipe);
+            pipe = INVALID_HANDLE_VALUE;
             continue;
         }
-        ready_ = true;
-        if (!readyNotified) {
-            readyNotified = true;
-            if (host_)
-                PostMessageW(host_, WM_ATRIUM_SERVER_READY, 0, 0);
-        }
         Serve(pipe);
-        CloseHandle(pipe);
 
         // A client that leaves without committing gets its preview reverted.
         std::lock_guard t(txn_);
@@ -292,35 +254,76 @@ void SettingsServer::Run()
             SetCurrent(saved);
         }
     }
+    if (pipe != INVALID_HANDLE_VALUE)
+        CloseHandle(pipe);
     winrt::uninit_apartment();
 }
 
 void SettingsServer::Serve(HANDLE pipe)
 {
+    PipeDisconnectGuard disconnect{pipe};
     ScopedEvent event;
     if (!event.handle)
         return;
     OVERLAPPED ov{};
     ov.hEvent = event.handle;
-    if (!ConnectPipe(pipe, ov, quit_))
-        return;
-    PipeDisconnectGuard disconnect{pipe};
 
-    std::string buffer(kBuffer, '\0');
     for (;;) {
         std::string message;
-        if (!ReadPipeMessage(pipe, ov, quit_, buffer, message))
+        bool disconnected = false;
+        DWORD lastErr = ERROR_SUCCESS;
+        if (!ReadPipeMessageOverlappedTimed(pipe, ov, quit_, INFINITE, kBuffer, kMaxRequestBytes, message, disconnected, &lastErr)) {
+            if (lastErr == ERROR_INSUFFICIENT_BUFFER)
+                Log(L"pipe: request exceeded 1 MB, disconnecting");
             return;
-
-        std::string reply = Handle(message);
-        ResetEvent(ov.hEvent);
-        DWORD bytes = 0;
-        if (!WriteFile(pipe, reply.data(), DWORD(reply.size()), &bytes, &ov)) {
-            DWORD error = GetLastError();
-            if (error != ERROR_IO_PENDING || !Wait(pipe, ov, quit_, bytes, error))
-                return;
         }
+
+        const std::string reply = Handle(message);
+        if (!WritePipeMessageOverlappedTimed(pipe, ov, quit_, INFINITE, kMaxReplyBytes, reply))
+            return;
     }
+}
+
+void SettingsServer::FinishPick(uint64_t id, std::string reply)
+{
+    std::lock_guard g(pickLock_);
+    if (const auto it = picks_.find(id); it != picks_.end())
+        it->second = std::move(reply);
+}
+
+// pick-apps and pick-result (no settings change: no txn_); nullopt for any other request.
+std::optional<std::string> SettingsServer::HandlePick(const std::wstring& op, const json::JsonObject& o)
+{
+    if (op == L"pick-apps") {
+        // Launchpad opens to choose apps; the answer is asked for with pick-result (a pick takes the user's time).
+        if (!host_)
+            return Reply(L"error", L"no host window");
+        const PickPurpose purpose = o.GetNamedString(L"for", L"") == L"stage" ? PickPurpose::Stage : PickPurpose::MenuBar;
+        uint64_t id = 0;
+        {
+            std::lock_guard g(pickLock_);
+            id = ++pickSeq_;
+            picks_[id] = std::nullopt;
+        }
+        PostMessageW(host_, WM_ATRIUM_PICK_APPS, WPARAM(id), LPARAM(purpose));
+        json::JsonObject r;
+        r.SetNamedValue(L"op", json::JsonValue::CreateStringValue(L"ok"));
+        r.SetNamedValue(L"id", json::JsonValue::CreateNumberValue(double(id)));
+        return Narrow(std::wstring(r.Stringify()));
+    }
+    if (op == L"pick-result") {
+        const auto id = uint64_t(o.GetNamedNumber(L"id", 0));
+        std::lock_guard g(pickLock_);
+        const auto it = picks_.find(id);
+        if (it == picks_.end())
+            return Reply(L"error", L"unknown pick");
+        if (!it->second)
+            return Reply(L"pending");
+        std::string reply = std::move(*it->second);
+        picks_.erase(it);
+        return reply;
+    }
+    return std::nullopt;
 }
 
 std::string SettingsServer::Handle(const std::string& request)
@@ -343,6 +346,8 @@ std::string SettingsServer::Handle(const std::string& request)
         SendMessageTimeoutW(host_, WM_ATRIUM_ADD_WIDGET, WPARAM(widgetKind), LPARAM(widgetSize), SMTO_ABORTIFHUNG, 3000, &added);
         return added ? Reply(L"ok") : Reply(L"error", L"no room for another widget");
     }
+    if (std::optional<std::string> reply = HandlePick(op, o))
+        return *reply;
 
     std::lock_guard t(txn_);
     Settings saved, current;

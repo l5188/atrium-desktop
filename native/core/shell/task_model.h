@@ -5,6 +5,7 @@
 
 #include "icon_image.h"
 #include "pinned_app.h"
+#include "shell/app_processes.h"
 
 #include <windows.h>
 
@@ -79,6 +80,9 @@ public:
     void Activate(const std::wstring& key, HMONITOR monitor = nullptr); // monitor restricts cycling to this taskbar's windows
     // Middle click / "new window": start another instance.
     void Launch(const std::wstring& key);
+    // Audio sessions follow the actual app behind a pinned launcher, including tray apps.
+    // Web apps sharing a browser's audio identity cannot safely be controlled independently.
+    std::vector<AppProcessIdentity> AudioTargets(const std::wstring& key) const;
     // End the entire application, including tray processes and child helpers.
     bool CanTerminate(const std::wstring& key) const;
     void Terminate(const std::wstring& key);

@@ -34,8 +34,8 @@ public abstract partial class AppRowVm : INotifyPropertyChanged
     protected void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
-// A notification source: one chat app, or the other apps' Windows notifications; some with an option of their
-// own beside the switch (WeChat's official accounts), to tick only while the source is on.
+// A notification source: one chat app, or the other apps' Windows notifications; some with options of their
+// own beside the switch (WeChat's official accounts and its local database), to tick only while the source is on.
 public sealed partial class SourceVm : AppRowVm
 {
     private readonly Func<BarSettings, bool> _get;
@@ -83,10 +83,27 @@ public sealed partial class SourceVm : AppRowVm
             _owner.SourceChanged();
         }
     }
+    // A second option, after the first.
+    internal Func<BarSettings, bool>? Option2Get { get; init; }
+    internal Action<BarSettings, bool>? Option2Set { get; init; }
+    public string Option2Title { get; init; } = "";
+    public string? Option2Note { get; init => field = string.IsNullOrWhiteSpace(value) ? null : value; }
+    public Visibility Option2Visibility => Option2Get == null ? Visibility.Collapsed : Visibility.Visible;
+    public bool Option2On
+    {
+        get => Option2Get?.Invoke(_owner.CurrentSettings) ?? false;
+        set
+        {
+            if (Option2Set == null || value == Option2On) return;
+            Option2Set(_owner.CurrentSettings, value);
+            _owner.SourceChanged();
+        }
+    }
     internal void Refresh()
     {
         Raise(nameof(IsOn));
         Raise(nameof(OptionOn));
+        Raise(nameof(Option2On));
     }
 }
 
@@ -154,6 +171,11 @@ public sealed partial class MainWindow
                 "No cards for the Official Accounts, Subscriptions and Service Accounts rows of WeChat's chat list. A service account listed as a chat of its own still shows."),
             OptionGet = s => s.WeChatBlockOfficial,
             OptionSet = (s, v) => s.WeChatBlockOfficial = v,
+            Option2Title = Loc.T("Read local database (experimental)"),
+            Option2Note = Loc.T(
+                "Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default."),
+            Option2Get = s => s.WeChatReadDb,
+            Option2Set = (s, v) => s.WeChatReadDb = v,
         });
         _sources.Add(new SourceVm(this, "QQ", "QQ's Windows notifications; when it flashes for a message without one, a card says there is a new message.",
             "\ue8bd", ["QQ.exe"], s => s.NotifyQQ, (s, v) => s.NotifyQQ = v)
@@ -238,21 +260,30 @@ public sealed partial class MainWindow
         Changed();
     }
 
+    // The apps are chosen in Launchpad (as apps are chosen for its categories); each is kept by its
+    // program's file name (still the same app after it updates into another folder) or its package.
     private async void OnAddExcluded(object sender, RoutedEventArgs e)
     {
-        string? path = await PickProgramAsync();
-        if (path == null) return;
-        // By its program's file name: still the same app after it updates into another folder.
-        string exe = ShellIcons.ExecutablePath(path);
-        if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
-        string entry = Path.GetFileName(exe).ToLowerInvariant();
-        if (CurrentSettings.StageExcluded.Contains(entry, StringComparer.OrdinalIgnoreCase)) return;
-        lock (ProgramPaths) ProgramPaths[entry] = exe;
-        var vm = new ExcludedVm(this, ExcludedTitle(entry), exe, [], [entry]);
-        _excluded.Add(vm);
-        _ = LoadRowIconAsync(vm);
-        SyncExcluded();
-        ExcludedList.ScrollIntoView(vm);
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        List<PickedApp>? picked;
+        try { picked = await _client.PickAppsAsync("stage"); }
+        finally { button.IsEnabled = true; }
+        ExcludedVm? last = null;
+        foreach (var app in picked ?? [])
+        {
+            string entry = app.StageEntry;
+            if (entry.Length == 0 || CurrentSettings.StageExcluded.Contains(entry, StringComparer.OrdinalIgnoreCase)) continue;
+            bool program = entry.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            if (program && app.Exe.Length > 0) lock (ProgramPaths) ProgramPaths[entry] = app.Exe;
+            string icon = app.Path.Length > 0 ? app.Path : app.Aumid.Length > 0 ? @"shell:AppsFolder\" + app.Aumid : "";
+            last = new ExcludedVm(this, app.Name.Length > 0 ? app.Name : ExcludedTitle(entry), icon, [], [entry], named: app.Name.Length > 0);
+            _excluded.Add(last);
+            _ = LoadRowIconAsync(last);
+            SyncExcluded();
+        }
+        if (last == null) return;
+        ExcludedList.ScrollIntoView(last);
         Changed();
     }
 

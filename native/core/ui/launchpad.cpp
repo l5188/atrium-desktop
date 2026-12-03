@@ -44,6 +44,8 @@ Launchpad::Launchpad(HINSTANCE instance, AppCatalog& catalog) : surface_(instanc
 
 void Launchpad::Open(RECT work, HWND previous)
 {
+    if (auto done = std::exchange(pickDone_, {})) // opened anew while apps were chosen for another list
+        done(std::nullopt);
     previous_ = previous;
     layout_ = LoadLaunchpadLayout();
     if (!layout_.categoriesInitialized)
@@ -203,6 +205,10 @@ void Launchpad::Close(bool launched)
 {
     if (!surface_.Visible() || closing_)
         return;
+    if (pickCategory_ == kExternalPick) {
+        FinishExternalPick(false); // closes Launchpad, the list hears nothing was chosen
+        return;
+    }
     closing_ = true;
     launched_ = launched;
     if (mouseWatcherToken_ > 0)

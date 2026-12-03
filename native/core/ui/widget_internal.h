@@ -17,6 +17,7 @@ struct DesktopWidgets::Widget {
     bool hover = false;    // the mouse is over it: the resize grip shows
     bool tracking = false; // TrackMouseEvent asked for its WM_MOUSELEAVE
     bool resizing = false; // dragged by the grip
+    bool selecting = false; // pressed in the note being typed: a drag selects its text
     bool growLeft = false; // the selected grip is at the bottom left
     WidgetSize downSize = WidgetSize::Small;
     POINT downAt{};

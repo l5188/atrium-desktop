@@ -22,6 +22,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <unordered_map>
@@ -38,6 +39,12 @@ public:
     // work: the display's work area (screen px), the window centred in it; previous: the window to
     // give the focus back to when closed without launching.
     void Open(RECT work, HWND previous);
+    // Apps chosen for another list (the settings app's: the menu bar's apps, those Stage Manager leaves
+    // alone), as apps are chosen for a category: Launchpad opens on `work` with every app, `title`
+    // above, the apps of `chosen` (catalog ids) ticked. Done reports the ticked apps (those of `chosen`
+    // first, then in the order ticked); Cancel, Esc or closing Launchpad report nullopt.
+    using PickDone = std::function<void(std::optional<std::vector<CatalogApp>> picked)>;
+    void Pick(RECT work, std::wstring title, const std::vector<std::wstring>& chosen, PickDone done);
     void SetRadius(float dip) { radius_ = dip; }
     void SetTint(bool tint) { tint_ = tint; }
     void SetFullscreen(bool on) { full_ = on; } // launchpadLayout fullscreen: the whole monitor, as macOS's
@@ -57,6 +64,7 @@ private:
     static constexpr UINT_PTR kCloseTimer = 0x4C50, kCaretTimer = 0x4C51, kDragTimer = 0x4C53;
     static constexpr UINT kOutsideClickMsg = WM_APP + 0x4C; // a button pressed anywhere (KeyboardHook's mouse watcher)
     static constexpr const wchar_t* kAllCategoryId = L"#all";
+    static constexpr const wchar_t* kExternalPick = L"#pick"; // pickCategory_ while Pick() chooses
     static constexpr int kSearch = -1, kCatAdd = -500, kCatBase = -501, kCatEditBox = -600, kAddApps = -700, kPickCancel = -701, kPickDone = -702;
     static constexpr int kFolderTitle = -900, kGlass = -1000;
     static constexpr int kEdgeLeftAnim = -20001, kEdgeRightAnim = -20002;
@@ -155,6 +163,7 @@ private:
     bool ShowsAddTile() const; // the "Add apps" tile after a category's apps
     void StartPicking();
     void FinishPicking(bool commit);
+    void FinishExternalPick(bool commit);
     void TogglePicked(const std::wstring& appId);
     void PaintAddAppsTile(Canvas& c, const Theme& t, D2D1_RECT_F cell);
     void PaintPickHeader(Canvas& c, const Theme& t);
@@ -213,6 +222,9 @@ private:
     std::wstring pickCategory_;                         // Picking(): the category apps are added to
     std::set<std::wstring> picked_, pickedBefore_;      // ticked now, and the category's apps when it began
     std::vector<std::wstring> pickOrder_;               // ticked apps in the order they were ticked
+    std::wstring pickTitle_;                            // Pick(): what is chosen, and for what
+    std::vector<std::wstring> pickChosen_;              // Pick(): the apps ticked when it began, in their order
+    PickDone pickDone_;
     std::wstring openFolder_;
     InlineEdit inlineEdit_ = InlineEdit::None;
     std::wstring editCatId_;

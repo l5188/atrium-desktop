@@ -8,6 +8,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 
 namespace atrium {
@@ -157,6 +158,9 @@ bool DesktopWidgets::OnLButtonDown(Widget& w)
         w.surface->ReserveResize(D2D1::SizeF(WidgetWidth(WidgetSupports(w.kind, WidgetSize::Medium) ? WidgetSize::Medium : WidgetSize::Small),
                                              WidgetHeight(WidgetSupports(w.kind, WidgetSize::Large) ? WidgetSize::Large : WidgetSize::Small)));
     }
+    w.selecting = !w.resizing && w.kind == WidgetKind::Notes && w.content.editing;
+    if (w.selecting) // in the note being typed: the press places the caret (Shift: extends the selection)
+        PlaceCaret(w, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
     SetCapture(w.surface->Hwnd());
     return true;
 }
@@ -173,6 +177,10 @@ bool DesktopWidgets::OnMouseMove(Widget& w)
     }
     if (!w.down)
         return true;
+    if (w.selecting) {
+        PlaceCaret(w, true);
+        return true;
+    }
     POINT p;
     GetCursorPos(&p);
     if (w.resizing) {
@@ -231,8 +239,8 @@ bool DesktopWidgets::OnLButtonUpOrCapture(Widget& w, UINT m, LPARAM lp)
     if (!w.down)
         return m == WM_LBUTTONUP;
     w.down = false;
-    bool dragged = w.dragging, resized = w.resizing;
-    w.dragging = w.resizing = false;
+    bool dragged = w.dragging, resized = w.resizing, selected = w.selecting;
+    w.dragging = w.resizing = w.selecting = false;
     if (m == WM_LBUTTONUP && GetCapture() == w.surface->Hwnd())
         ReleaseCapture();
     POINT at;
@@ -245,7 +253,7 @@ bool DesktopWidgets::OnLButtonUpOrCapture(Widget& w, UINT m, LPARAM lp)
         FinishResize(w);
     else if (dragged)
         FinishDrag(w);
-    else if (m == WM_LBUTTONUP) {
+    else if (m == WM_LBUTTONUP && !selected) {
         if (Editable(w.kind))
             Click(w, POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
         else
@@ -334,11 +342,13 @@ void DesktopWidgets::Activate(Widget& w)
 
 void DesktopWidgets::Click(Widget& w, POINT content)
 {
+    float s = w.surface->Scale();
     if (w.kind == WidgetKind::Notes) {
         StartEdit(w, -1);
+        w.content.place = D2D1::Point2F(float(content.x) / s, float(content.y) / s);
+        w.content.placeExtends = false;
         return;
     }
-    float s = w.surface->Scale();
     D2D1_POINT_2F p = D2D1::Point2F(float(content.x) / s, float(content.y) / s);
     std::wstring id;
     for (const WidgetHit& h : w.hits)
@@ -381,6 +391,8 @@ void DesktopWidgets::StartEdit(Widget& w, int item)
     c.editing = true;
     c.item = item;
     c.caret = w.kind == WidgetKind::Notes ? c.text.size() : c.items[size_t(item)].text.size();
+    c.anchor = kNoSelection;
+    c.place.reset();
     c.caretOn = true;
     if (w.kind == WidgetKind::Reminders) {
         float view = WidgetHeight(w.size) - kReminderTop - kReminderBottom;
@@ -420,6 +432,7 @@ void DesktopWidgets::Insert(Widget& w, const std::wstring& s)
         std::ranges::replace_if(add, [](wchar_t ch) { return ch == L'\r' || ch == L'\n'; }, L' ');
     else
         std::erase(add, L'\r');
+    EraseSelection(w); // typed or pasted text takes the selection's place
     add = ClampText(std::move(add), text.size() < limit ? limit - text.size() : 0);
     c.caret = std::min(c.caret, text.size());
     text.insert(c.caret, add);
@@ -428,7 +441,23 @@ void DesktopWidgets::Insert(Widget& w, const std::wstring& s)
 
 bool DesktopWidgets::HandleKeyDown(Widget& w, std::wstring& text, WPARAM wp, bool& changed)
 {
-    size_t& at = w.content.caret;
+    WidgetContent& c = w.content;
+    size_t& at = c.caret;
+    if (w.kind == WidgetKind::Notes && (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END)) {
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (shift && c.anchor == kNoSelection)
+            c.anchor = at; // Shift: the caret moves, the selection's start stays
+        else if (!shift && c.anchor != kNoSelection && c.anchor != at && (wp == VK_LEFT || wp == VK_RIGHT)) {
+            at = wp == VK_LEFT ? std::min(c.anchor, at) : std::max(c.anchor, at); // the selection collapses to that end
+            c.anchor = kNoSelection;
+            return true;
+        } else if (!shift)
+            c.anchor = kNoSelection;
+    }
+    if (wp == VK_DELETE && EraseSelection(w)) {
+        changed = true;
+        return true;
+    }
     switch (wp) {
     case VK_LEFT: at = StepBack(text, at); return true;
     case VK_RIGHT: at = StepAhead(text, at); return true;
@@ -450,6 +479,57 @@ bool DesktopWidgets::HandleKeyDown(Widget& w, std::wstring& text, WPARAM wp, boo
         return true;
     default: return false; // WM_CHAR follows for the rest
     }
+}
+
+void DesktopWidgets::PlaceCaret(Widget& w, bool extend)
+{
+    POINT p;
+    GetCursorPos(&p);
+    const POINT c = w.surface->ScreenToContent(p);
+    const float s = w.surface->Scale();
+    w.content.place = D2D1::Point2F(float(c.x) / s, float(c.y) / s);
+    w.content.placeExtends = extend;
+    w.content.caretOn = true;
+    w.surface->Invalidate();
+}
+
+bool DesktopWidgets::EraseSelection(Widget& w)
+{
+    WidgetContent& c = w.content;
+    const size_t anchor = std::exchange(c.anchor, kNoSelection);
+    if (w.kind != WidgetKind::Notes || anchor == kNoSelection || anchor == c.caret)
+        return false;
+    const size_t from = std::min({anchor, c.caret, c.text.size()}), to = std::min(std::max(anchor, c.caret), c.text.size());
+    c.text.erase(from, to - from);
+    c.caret = from;
+    return to > from;
+}
+
+bool DesktopWidgets::CopySelection(Widget& w) const
+{
+    const WidgetContent& c = w.content;
+    if (w.kind != WidgetKind::Notes || c.anchor == kNoSelection || c.anchor == c.caret)
+        return false;
+    const size_t from = std::min({c.anchor, c.caret, c.text.size()}), to = std::min(std::max(c.anchor, c.caret), c.text.size());
+    std::wstring copy = c.text.substr(from, to - from);
+    // The clipboard's text keeps Windows' line breaks.
+    for (size_t i = copy.find(L'\n'); i != std::wstring::npos; i = copy.find(L'\n', i + 2))
+        copy.insert(i, 1, L'\r');
+    if (!OpenClipboard(w.surface->Hwnd()))
+        return false;
+    bool ok = false;
+    EmptyClipboard();
+    if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (copy.size() + 1) * sizeof(wchar_t))) {
+        if (auto* dst = static_cast<wchar_t*>(GlobalLock(mem))) {
+            std::memcpy(dst, copy.c_str(), (copy.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(mem);
+            ok = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+        }
+        if (!ok)
+            GlobalFree(mem);
+    }
+    CloseClipboard();
+    return ok;
 }
 
 bool DesktopWidgets::PasteClipboard(Widget& w)
@@ -498,6 +578,20 @@ bool DesktopWidgets::HandleKeyChar(Widget& w, std::wstring& text, wchar_t ch, bo
     }
     if (ch == L'\r')
         return HandleEnter(w, text, changed);
+    if (w.kind == WidgetKind::Notes && ch == 1) { // Ctrl+A
+        w.content.anchor = 0;
+        at = text.size();
+        return true;
+    }
+    if (ch == 3 || ch == 24) { // Ctrl+C, Ctrl+X
+        if (CopySelection(w) && ch == 24)
+            changed = EraseSelection(w);
+        return true;
+    }
+    if (ch == 8 && EraseSelection(w)) { // Backspace over a selection
+        changed = true;
+        return true;
+    }
     if (ch == 8) { // Backspace
         if (at) {
             size_t from = StepBack(text, at);
@@ -596,7 +690,20 @@ void DesktopWidgets::Menu(Widget& w)
     if (!menu)
         return;
     constexpr int kSmall = 1, kMedium = 2, kLarge = 3, kRemove = 4, kFolder = 5, kNextPhoto = 6, kClearDone = 7, kAdd = 8, kCities = 9;
+    constexpr int kCut = 10, kCopy = 11, kPaste = 12, kSelectAll = 13;
     std::vector<MenuEntry> entries;
+    // The note being typed: its text's commands first. The menu takes the focus (and ends the typing),
+    // so the caret and selection are kept for the command.
+    const bool typing = w.kind == WidgetKind::Notes && w.content.editing;
+    const size_t caret = w.content.caret, anchor = w.content.anchor;
+    if (typing) {
+        const bool selected = anchor != kNoSelection && anchor != caret;
+        entries.push_back({Tr(L"Cut"), kCut, false, !selected});
+        entries.push_back({Tr(L"Copy"), kCopy, false, !selected});
+        entries.push_back({Tr(L"Paste"), kPaste, false, !IsClipboardFormatAvailable(CF_UNICODETEXT)});
+        entries.push_back({Tr(L"Select all"), kSelectAll, false, w.content.text.empty()});
+        entries.push_back({});
+    }
     auto size = [&](int id, WidgetSize s, const wchar_t* label) { entries.push_back({label, id, w.size == s, !WidgetSupports(w.kind, s)}); };
     size(kSmall, WidgetSize::Small, Tr(L"Small"));
     size(kMedium, WidgetSize::Medium, Tr(L"Medium"));
@@ -621,7 +728,7 @@ void DesktopWidgets::Menu(Widget& w)
     POINT p;
     GetCursorPos(&p);
     Widget* target = &w;
-    menu->Open(std::move(entries), p, MenuPlace::Below, [this, target, p](int cmd) {
+    menu->Open(std::move(entries), p, MenuPlace::Below, [this, target, p, caret, anchor](int cmd) {
         if (cmd == kAdd) {
             if (onAddWidgets)
                 onAddWidgets();
@@ -630,6 +737,23 @@ void DesktopWidgets::Menu(Widget& w)
         if (!Has(target))
             return; // gone while the menu was open
         Widget& wd = *target;
+        if (cmd >= kCut && cmd <= kSelectAll) {
+            StartEdit(wd, -1);
+            WidgetContent& c = wd.content;
+            c.caret = std::min(caret, c.text.size());
+            c.anchor = anchor == kNoSelection ? kNoSelection : std::min(anchor, c.text.size());
+            if (cmd == kSelectAll) {
+                c.anchor = 0;
+                c.caret = c.text.size();
+            } else if (cmd == kPaste) {
+                if (PasteClipboard(wd))
+                    SaveSoon();
+            } else if (CopySelection(wd) && cmd == kCut && EraseSelection(wd)) {
+                SaveSoon();
+            }
+            wd.surface->Invalidate();
+            return;
+        }
         switch (cmd) {
         case kSmall:
         case kMedium:

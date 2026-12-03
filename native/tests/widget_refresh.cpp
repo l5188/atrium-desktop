@@ -1,7 +1,6 @@
 #include "ui/widget_refresh_policy.h"
 
-#include <algorithm>
-#include <iostream>
+#include <gtest/gtest.h>
 
 using atrium::ShouldSampleDisk;
 using atrium::WidgetKind;
@@ -9,15 +8,7 @@ using atrium::WidgetNeedsMinuteRefresh;
 
 namespace {
 
-bool Require(bool condition, const char* message)
-{
-    if (condition)
-        return true;
-    std::cerr << "FAIL: " << message << '\n';
-    return false;
-}
-
-bool CheckMinuteRefreshPolicy()
+TEST(WidgetRefreshTest, MinuteRefreshPolicy)
 {
     struct Case {
         WidgetKind kind;
@@ -37,25 +28,18 @@ bool CheckMinuteRefreshPolicy()
         {WidgetKind::Bluetooth, false, "Bluetooth does not need minute refresh"},
         {WidgetKind::Network, false, "Network does not need minute refresh"},
     };
-    return std::ranges::all_of(cases, [](const Case& c) { return Require(WidgetNeedsMinuteRefresh(c.kind) == c.expected, c.name); });
+    for (const Case& c : cases)
+        EXPECT_EQ(WidgetNeedsMinuteRefresh(c.kind), c.expected) << c.name;
 }
 
-bool CheckDiskSamplingCadence()
+TEST(WidgetRefreshTest, DiskSamplingCadence)
 {
-    return Require(ShouldSampleDisk(false, 0, 0), "unsampled disk samples immediately at t=0") &&
-           Require(!ShouldSampleDisk(true, 2000, 0), "disk is not re-sampled at t=2000ms") &&
-           Require(!ShouldSampleDisk(true, 29999, 0), "disk is not re-sampled at t=29999ms") &&
-           Require(ShouldSampleDisk(true, 30000, 0), "disk re-samples at t=30000ms") &&
-           Require(!ShouldSampleDisk(true, 30999, 1000), "disk respects non-zero baseline before 30000ms") &&
-           Require(ShouldSampleDisk(true, 31000, 1000), "disk re-samples from non-zero baseline at 30000ms");
+    EXPECT_TRUE(ShouldSampleDisk(false, 0, 0)) << "unsampled disk samples immediately at t=0";
+    EXPECT_FALSE(ShouldSampleDisk(true, 2000, 0)) << "disk is not re-sampled at t=2000ms";
+    EXPECT_FALSE(ShouldSampleDisk(true, 29999, 0)) << "disk is not re-sampled at t=29999ms";
+    EXPECT_TRUE(ShouldSampleDisk(true, 30000, 0)) << "disk re-samples at t=30000ms";
+    EXPECT_FALSE(ShouldSampleDisk(true, 30999, 1000)) << "disk respects non-zero baseline before 30000ms";
+    EXPECT_TRUE(ShouldSampleDisk(true, 31000, 1000)) << "disk re-samples from non-zero baseline at 30000ms";
 }
 
 } // namespace
-
-int main()
-{
-    if (!CheckMinuteRefreshPolicy() || !CheckDiskSamplingCadence())
-        return 1;
-    std::cout << "widget refresh: all checks passed\n";
-    return 0;
-}

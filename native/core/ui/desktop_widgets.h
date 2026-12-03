@@ -123,6 +123,10 @@ private:
     bool HandleKeyChar(Widget& w, std::wstring& text, wchar_t ch, bool& changed);
     bool HandleEnter(Widget& w, std::wstring& text, bool& changed);
     bool PasteClipboard(Widget& w);
+    // Notes: the pointer's place turned into the caret at the next paint; the selection, and its copy.
+    void PlaceCaret(Widget& w, bool extend);
+    bool EraseSelection(Widget& w);
+    bool CopySelection(Widget& w) const;
     void Insert(Widget& w, const std::wstring& s);
     void PlaceImeWindow(Widget& w);
     // Photos: a picture from the folder, read and scaled on a worker thread.

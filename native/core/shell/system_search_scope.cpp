@@ -11,58 +11,149 @@
 namespace atrium {
 namespace {
 
-struct MainPage {
-    std::wstring_view page;
-    std::wstring_view aliases;
+// A Windows settings page found in Windows' own index, opened by its public ms-settings: URI (Microsoft's
+// "Launch Windows Settings" reference); a page without one is not offered, as its activation is not public.
+// The aliases are extra search words beside Windows' own name for the page.
+struct SettingsPage {
+    std::wstring_view page, uri, aliases;
 };
 
-constexpr MainPage kMainPages[] = {
-    {L"SettingsPageAbout", L"About system 系统信息"},
-    {L"SettingsPageActivate", L"Activation 激活"},
-    {L"SettingsPageAppsDefaults", L"Default apps 默认程序"},
-    {L"SettingsPageAppsNotifications", L"Notifications 通知"},
-    {L"SettingsPageAudio", L"Sound audio 声音 音量"},
-    {L"SettingsPageBackground", L"Background wallpaper 壁纸"},
-    {L"SettingsPageClipboard", L"Clipboard 剪贴板"},
-    {L"SettingsPageColors", L"Colors 颜色"},
-    {L"SettingsPageDevices", L"Bluetooth 蓝牙"},
-    {L"SettingsPageDevicesPrinters", L"Printers scanners 打印机"},
-    {L"SettingsPageDevicesTouchpad", L"Touchpad 触摸板"},
-    {L"SettingsPageEaseOfAccessKeyboard", L"Keyboard accessibility 屏幕键盘"},
-    {L"SettingsPageEaseOfAccessMagnifier", L"Magnifier 放大镜"},
-    {L"SettingsPageFonts", L"Fonts 字体"},
-    {L"SettingsPageGameMode", L"Game mode 游戏模式"},
-    {L"SettingsPageInstalledApps", L"Installed apps uninstall 卸载应用"},
-    {L"SettingsPageLockScreen", L"Lock screen 锁屏"},
-    {L"SettingsPageMultiTasking", L"Multitasking 多任务"},
-    {L"SettingsPageNetworkEthernet", L"Ethernet 以太网"},
-    {L"SettingsPageNetworkManageAdapterOptions", L"Network adapters 网络适配器"},
-    {L"SettingsPageNetworkMobileHotspot", L"Mobile hotspot 热点"},
-    {L"SettingsPageNetworkProxy", L"Proxy 代理"},
-    {L"SettingsPageNetworkVPN", L"VPN"},
-    {L"SettingsPageNetworkWiFi", L"WiFi WLAN 无线网络"},
-    {L"SettingsPageOptionalFeatures", L"Optional features 可选功能"},
-    {L"SettingsPageOtherUsers", L"Users accounts 用户账户"},
-    {L"SettingsPagePCSystemBluetooth", L"Bluetooth 蓝牙"},
-    {L"SettingsPagePCSystemDeviceSettings", L"Mouse 鼠标"},
-    {L"SettingsPagePCSystemDisplay", L"Display monitor 显示 屏幕 分辨率"},
-    {L"SettingsPagePowerAndBattery", L"Power battery sleep 电源 电池 睡眠"},
-    {L"SettingsPagePrivacyMicrophone", L"Microphone permissions 麦克风权限"},
-    {L"SettingsPagePrivacyWebcam", L"Camera permissions 摄像头权限"},
-    {L"SettingsPageRemoteDesktop", L"Remote desktop 远程桌面"},
-    {L"SettingsPageRestoreMusUpdate", L"Windows update 更新"},
-    {L"SettingsPageRestoreRestore", L"Recovery reset 恢复 重置"},
-    {L"SettingsPageSearchIndex", L"Search index 搜索 索引"},
-    {L"SettingsPageSignInOptions", L"Sign in password 登录 密码"},
-    {L"SettingsPageStart", L"Start menu 开始菜单"},
-    {L"SettingsPageStartup", L"Startup 启动应用"},
-    {L"SettingsPageStorageSenseStorageOverview", L"Storage 存储"},
-    {L"SettingsPageTaskbar", L"Taskbar 任务栏"},
-    {L"SettingsPageThemes", L"Themes 主题"},
-    {L"SettingsPageTimeRegionDateTime", L"Date time 日期 时间"},
-    {L"SettingsPageTimeRegionLanguage", L"Language region 语言 区域"},
-    {L"SettingsPageWindowsDefender", L"Windows security 安全中心"},
+constexpr SettingsPage kSettingsPages[] = {
+    {L"SettingsPageAbout", L"ms-settings:about", L"About system 系统信息"},
+    {L"SettingsPageAccountsEmailApp", L"ms-settings:emailandaccounts", L""},
+    {L"SettingsPageAccountsPicture", L"ms-settings:yourinfo", L""},
+    {L"SettingsPageAccountsSync", L"ms-settings:sync", L""},
+    {L"SettingsPageAccountsUsers", L"ms-settings:otherusers", L""},
+    {L"SettingsPageActivate", L"ms-settings:activation", L"Activation 激活"},
+    {L"SettingsPageAppsDefaults", L"ms-settings:defaultapps", L"Default apps 默认程序"},
+    {L"SettingsPageAppsForWebsites", L"ms-settings:appsforwebsites", L""},
+    {L"SettingsPageAppsNotifications", L"ms-settings:notifications", L"Notifications 通知"},
+    {L"SettingsPageAudio", L"ms-settings:sound", L"Sound audio 声音 音量"},
+    {L"SettingsPageBackground", L"ms-settings:personalization-background", L"Background wallpaper 壁纸"},
+    {L"SettingsPageClipboard", L"ms-settings:clipboard", L"Clipboard 剪贴板"},
+    {L"SettingsPageColors", L"ms-settings:colors", L"Colors 颜色"},
+    {L"SettingsPageContinuum", L"ms-settings:project", L""},
+    {L"SettingsPageDeviceEncryption", L"ms-settings:deviceencryption", L""},
+    {L"SettingsPageDevices", L"ms-settings:bluetooth", L"Bluetooth 蓝牙"},
+    {L"SettingsPageDevicesCameras", L"ms-settings:camera", L""},
+    {L"SettingsPageDevicesDL", L"ms-settings:personalization-lighting", L""},
+    {L"SettingsPageDevicesMobileDevices", L"ms-settings:mobile-devices", L""},
+    {L"SettingsPageDevicesPen", L"ms-settings:pen", L""},
+    {L"SettingsPageDevicesPrinters", L"ms-settings:printers", L"Printers scanners 打印机"},
+    {L"SettingsPageDevicesTouch", L"ms-settings:devices-touch", L""},
+    {L"SettingsPageDevicesTouchpad", L"ms-settings:devices-touchpad", L"Touchpad 触摸板"},
+    {L"SettingsPageEaseOfAccessAudio", L"ms-settings:easeofaccess-audio", L""},
+    {L"SettingsPageEaseOfAccessClosedCaptioning", L"ms-settings:easeofaccess-closedcaptioning", L""},
+    {L"SettingsPageEaseOfAccessColorFilter", L"ms-settings:easeofaccess-colorfilter", L""},
+    {L"SettingsPageEaseOfAccessEyeGaze", L"ms-settings:easeofaccess-eyecontrol", L""},
+    {L"SettingsPageEaseOfAccessHearingAids", L"ms-settings:easeofaccess-hearingaids", L""},
+    {L"SettingsPageEaseOfAccessHighContrast", L"ms-settings:easeofaccess-highcontrast", L""},
+    {L"SettingsPageEaseOfAccessKeyboard", L"ms-settings:easeofaccess-keyboard", L"Keyboard accessibility 屏幕键盘"},
+    {L"SettingsPageEaseOfAccessMagnifier", L"ms-settings:easeofaccess-magnifier", L"Magnifier 放大镜"},
+    {L"SettingsPageEaseOfAccessMouse", L"ms-settings:easeofaccess-mouse", L""},
+    {L"SettingsPageEaseOfAccessMousePointer", L"ms-settings:easeofaccess-mousepointer", L""},
+    {L"SettingsPageEaseOfAccessNarrator", L"ms-settings:easeofaccess-narrator", L""},
+    {L"SettingsPageEaseOfAccessSpeechRecognition", L"ms-settings:easeofaccess-speechrecognition", L""},
+    {L"SettingsPageEaseOfAccessTextCursor", L"ms-settings:easeofaccess-cursor", L""},
+    {L"SettingsPageEaseOfAccessTextSize", L"ms-settings:easeofaccess-display", L""},
+    {L"SettingsPageEaseOfAccessVisualEffects", L"ms-settings:easeofaccess-visualeffects", L""},
+    {L"SettingsPageFindMyDevice", L"ms-settings:findmydevice", L""},
+    {L"SettingsPageFlights", L"ms-settings:windowsinsider", L""},
+    {L"SettingsPageFocus", L"ms-settings:quiethours", L""},
+    {L"SettingsPageFonts", L"ms-settings:fonts", L"Fonts 字体"},
+    {L"SettingsPageGameBar", L"ms-settings:gaming-gamebar", L""},
+    {L"SettingsPageGameDVR", L"ms-settings:gaming-gamedvr", L""},
+    {L"SettingsPageGameMode", L"ms-settings:gaming-gamemode", L"Game mode 游戏模式"},
+    {L"SettingsPageGpuPreferenceView", L"ms-settings:display-advancedgraphics", L""},
+    {L"SettingsPageGroupNetwork", L"ms-settings:network-status", L""},
+    {L"SettingsPageGroupPrivacy", L"ms-settings:privacy", L""},
+    {L"SettingsPageInstalledApps", L"ms-settings:appsfeatures", L"Installed apps uninstall 卸载应用"},
+    {L"SettingsPageLockScreen", L"ms-settings:lockscreen", L"Lock screen 锁屏"},
+    {L"SettingsPageMaps", L"ms-settings:maps", L""},
+    {L"SettingsPageMultiTasking", L"ms-settings:multitasking", L"Multitasking 多任务"},
+    {L"SettingsPageNetworkAirplaneMode", L"ms-settings:network-airplanemode", L""},
+    {L"SettingsPageNetworkDialup", L"ms-settings:network-dialup", L""},
+    {L"SettingsPageNetworkDirectAccess", L"ms-settings:network-directaccess", L""},
+    {L"SettingsPageNetworkEthernet", L"ms-settings:network-ethernet", L"Ethernet 以太网"},
+    {L"SettingsPageNetworkManageAdapterOptions", L"ms-settings:network-advancedsettings", L"Network adapters 网络适配器"},
+    {L"SettingsPageNetworkMobileBroadband", L"ms-settings:network-cellular", L""},
+    {L"SettingsPageNetworkMobileHotspot", L"ms-settings:network-mobilehotspot", L"Mobile hotspot 热点"},
+    {L"SettingsPageNetworkProxy", L"ms-settings:network-proxy", L"Proxy 代理"},
+    {L"SettingsPageNetworkVPN", L"ms-settings:network-vpn", L"VPN"},
+    {L"SettingsPageNetworkWiFi", L"ms-settings:network-wifi", L"WiFi WLAN 无线网络"},
+    {L"SettingsPageOptionalFeatures", L"ms-settings:optionalfeatures", L"Optional features 可选功能"},
+    {L"SettingsPageOtherUsers", L"ms-settings:otherusers", L"Users accounts 用户账户"},
+    {L"SettingsPagePCSystemAutoPlay", L"ms-settings:autoplay", L""},
+    {L"SettingsPagePCSystemBluetooth", L"ms-settings:bluetooth", L"Bluetooth 蓝牙"},
+    {L"SettingsPagePCSystemDeviceSettings", L"ms-settings:mousetouchpad", L"Mouse 鼠标"},
+    {L"SettingsPagePCSystemDevices", L"ms-settings:connecteddevices", L""},
+    {L"SettingsPagePCSystemDisplay", L"ms-settings:display", L"Display monitor 显示 屏幕 分辨率"},
+    {L"SettingsPagePersonalizationTextInput", L"ms-settings:personalization-textinput", L""},
+    {L"SettingsPagePowerAndBattery", L"ms-settings:powersleep", L"Power battery sleep 电源 电池 睡眠"},
+    {L"SettingsPagePrivacyAccountInfo", L"ms-settings:privacy-accountinfo", L""},
+    {L"SettingsPagePrivacyActivityHistory", L"ms-settings:privacy-activityhistory", L""},
+    {L"SettingsPagePrivacyAppDiagnostics", L"ms-settings:privacy-appdiagnostics", L""},
+    {L"SettingsPagePrivacyAppRequestedDownloads", L"ms-settings:privacy-automaticfiledownloads", L""},
+    {L"SettingsPagePrivacyBroadFileSystemAccess", L"ms-settings:privacy-broadfilesystemaccess", L""},
+    {L"SettingsPagePrivacyCalendar", L"ms-settings:privacy-calendar", L""},
+    {L"SettingsPagePrivacyCallHistory", L"ms-settings:privacy-callhistory", L""},
+    {L"SettingsPagePrivacyContacts", L"ms-settings:privacy-contacts", L""},
+    {L"SettingsPagePrivacyCustomPeripherals", L"ms-settings:privacy-customdevices", L""},
+    {L"SettingsPagePrivacyDocuments", L"ms-settings:privacy-documents", L""},
+    {L"SettingsPagePrivacyDownloadsFolder", L"ms-settings:privacy-downloadsfolder", L""},
+    {L"SettingsPagePrivacyEmail", L"ms-settings:privacy-email", L""},
+    {L"SettingsPagePrivacyGaze", L"ms-settings:privacy-eyetracker", L""},
+    {L"SettingsPagePrivacyGeneral", L"ms-settings:privacy-general", L""},
+    {L"SettingsPagePrivacyGraphicsCaptureProgrammatic", L"ms-settings:privacy-graphicscaptureprogrammatic", L""},
+    {L"SettingsPagePrivacyGraphicsCaptureWithoutBorder", L"ms-settings:privacy-graphicscapturewithoutborder", L""},
+    {L"SettingsPagePrivacyLocation", L"ms-settings:privacy-location", L""},
+    {L"SettingsPagePrivacyMessaging", L"ms-settings:privacy-messaging", L""},
+    {L"SettingsPagePrivacyMicrophone", L"ms-settings:privacy-microphone", L"Microphone permissions 麦克风权限"},
+    {L"SettingsPagePrivacyMotionData", L"ms-settings:privacy-motion", L""},
+    {L"SettingsPagePrivacyMusicLibrary", L"ms-settings:privacy-musiclibrary", L""},
+    {L"SettingsPagePrivacyNotifications", L"ms-settings:privacy-notifications", L""},
+    {L"SettingsPagePrivacyPersonalization", L"ms-settings:privacy-speechtyping", L""},
+    {L"SettingsPagePrivacyPhoneCall", L"ms-settings:privacy-phonecalls", L""},
+    {L"SettingsPagePrivacyPictures", L"ms-settings:privacy-pictures", L""},
+    {L"SettingsPagePrivacyRadios", L"ms-settings:privacy-radios", L""},
+    {L"SettingsPagePrivacySIUFSettings", L"ms-settings:privacy-feedback", L""},
+    {L"SettingsPagePrivacySpeech", L"ms-settings:privacy-speech", L""},
+    {L"SettingsPagePrivacyTasks", L"ms-settings:privacy-tasks", L""},
+    {L"SettingsPagePrivacyVideos", L"ms-settings:privacy-videos", L""},
+    {L"SettingsPagePrivacyVoiceActivation", L"ms-settings:privacy-voiceactivation", L""},
+    {L"SettingsPagePrivacyWebcam", L"ms-settings:privacy-webcam", L"Camera permissions 摄像头权限"},
+    {L"SettingsPageRadialController", L"ms-settings:wheel", L""},
+    {L"SettingsPageRemoteDesktop", L"ms-settings:remotedesktop", L"Remote desktop 远程桌面"},
+    {L"SettingsPageRestoreMusUpdate", L"ms-settings:windowsupdate", L"Windows update 更新"},
+    {L"SettingsPageRestoreRestore", L"ms-settings:recovery", L"Recovery reset 恢复 重置"},
+    {L"SettingsPageSearchIndex", L"ms-settings:search-moredetails", L"Search index 搜索 索引"},
+    {L"SettingsPageSearchPermissionsAndHistory", L"ms-settings:search-permissions", L""},
+    {L"SettingsPageSharedExperiences", L"ms-settings:crossdevice", L""},
+    {L"SettingsPageSignInOptions", L"ms-settings:signinoptions", L"Sign in password 登录 密码"},
+    {L"SettingsPageSpeech", L"ms-settings:speech", L""},
+    {L"SettingsPageStart", L"ms-settings:personalization-start", L"Start menu 开始菜单"},
+    {L"SettingsPageStartup", L"ms-settings:startupapps", L"Startup 启动应用"},
+    {L"SettingsPageStorageSenseAutomaticallyManageStorage", L"ms-settings:storagepolicies", L""},
+    {L"SettingsPageStorageSenseStorageOverview", L"ms-settings:storagesense", L"Storage 存储"},
+    {L"SettingsPageTaskbar", L"ms-settings:taskbar", L"Taskbar 任务栏"},
+    {L"SettingsPageThemes", L"ms-settings:themes", L"Themes 主题"},
+    {L"SettingsPageTimeRegionDateTime", L"ms-settings:dateandtime", L"Date time 日期 时间"},
+    {L"SettingsPageTimeRegionKeyboard", L"ms-settings:keyboard", L""},
+    {L"SettingsPageTimeRegionLanguage", L"ms-settings:regionlanguage", L"Language region 语言 区域"},
+    {L"SettingsPageTimeRegionSpelling", L"ms-settings:typing", L""},
+    {L"SettingsPageTroubleshoot", L"ms-settings:troubleshoot", L""},
+    {L"SettingsPageUsb", L"ms-settings:usb", L""},
+    {L"SettingsPageVideo", L"ms-settings:videoplayback", L""},
+    {L"SettingsPageWindowsDefender", L"ms-settings:windowsdefender", L"Windows security 安全中心"},
+    {L"SettingsPageWorkAccess", L"ms-settings:workplace", L""},
+    {L"SettingsPageYourFamilyGroup", L"ms-settings:family-group", L""},
 };
+
+const SettingsPage* FindSettingsPage(std::wstring_view page)
+{
+    const auto* const found = std::ranges::find(kSettingsPages, page, &SettingsPage::page);
+    return found == std::end(kSettingsPages) ? nullptr : found;
+}
 
 bool CommonTool(const CatalogApp& app)
 {
@@ -83,8 +174,6 @@ std::wstring SearchIdentity(const CatalogApp& app)
     const auto target = NormalizeCatalogPath(app.target);
     const auto aumid = FoldCatalogText(app.aumid);
     const auto workDir = NormalizeCatalogPath(ResolveCatalogWorkingDir(app.workDir, app.target.empty() ? app.id : app.target, true));
-    if ((target == L"ms-settings:bluetooth" && app.args.empty()) || (aumid == system_search_detail::kSettingsApp && app.args == L"page=SettingsPageDevices"))
-        return L"ms-settings:bluetooth\n\n" + workDir;
     // A desktop shortcut's AUMID is window identity metadata; its target is
     // what also identifies the equivalent search-only system action.
     if (!aumid.empty() && (app.searchOnly || target.empty()))
@@ -98,31 +187,26 @@ bool IsFallbackSearchEntry(const CatalogApp& app) { return app.searchOnly && IsC
 
 std::wstring MainSettingsAliases(std::wstring_view page)
 {
-    for (const auto& entry : kMainPages)
-        if (entry.page == page)
-            return std::wstring(entry.aliases);
-    return {};
+    const SettingsPage* found = FindSettingsPage(page);
+    return found ? std::wstring(found->aliases) : std::wstring();
 }
 
+std::wstring SettingsPageUri(std::wstring_view page)
+{
+    const SettingsPage* found = FindSettingsPage(page);
+    return found ? std::wstring(found->uri) : std::wstring();
+}
+
+// Windows' own lists, whole: the settings pages it opens by a public URI, every Control Panel item, every
+// Windows Tools shortcut and its places (This PC, Recycle Bin...); of the classic tasks, the common tools.
 bool IsPrimarySystemSearchApp(const CatalogApp& app)
 {
     if (!app.searchOnly)
         return true;
-    if (app.id.starts_with(L"system-setting:AAA_SettingsPage")) {
-        if (app.target == L"ms-settings:bluetooth")
-            return true;
-        return app.args.starts_with(L"page=") && app.args.find(L'&') == std::wstring::npos &&
-               !MainSettingsAliases(std::wstring_view(app.args).substr(5)).empty();
-    }
-    if (app.id.starts_with(L"::{")) {
-        const auto id = FoldCatalogText(app.id);
-        constexpr const wchar_t* kControlPanels[] = {
-            L"{025a5937-a6be-4686-a844-36fe4bec8b6d}", L"{1206f5f1-0569-412c-8fec-3204630dfb70}", L"{4026492f-2f69-46b8-b9bf-5654fc07e423}",
-            L"{6c8eec18-8d75-41b2-a177-8831d59d2d50}", L"{6dfd7c5c-2451-11d3-a299-00c04f8ef6af}", L"{725be8f7-668e-4c7b-8f90-46bdb0936430}",
-            L"{74246bfc-4c96-11d0-abef-0020af6b0b7a}", L"{7b81be6a-ce2b-4676-a29e-eb907a5126c5}", L"{87d66a43-7b11-4a28-9811-c86ee395acf7}",
-            L"{8e908fc9-becc-40f6-915b-f4ca0e70d03d}", L"{a3dd4f92-658a-410f-84fd-6fbbbef2fffe}", L"{f2ddfc82-8f12-4cdd-b7dc-d4fe1425aa4d}"};
-        return std::ranges::any_of(kControlPanels, [&](const wchar_t* guid) { return id.ends_with(guid); });
-    }
+    if (app.id.starts_with(L"system-setting:"))
+        return app.target.starts_with(L"ms-settings:") || CommonTool(app);
+    if (app.id.starts_with(L"::{") || app.id.starts_with(L"shell:") || FoldCatalogText(app.id).ends_with(L".lnk"))
+        return true;
     return CommonTool(app);
 }
 

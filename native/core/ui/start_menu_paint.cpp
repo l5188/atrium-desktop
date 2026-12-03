@@ -700,6 +700,8 @@ void StartMenu::PaintShelfButton(Canvas& c, const Theme& t, float& x, float cy, 
     const D2D1_RECT_F g = label.empty() ? b : D2D1::RectF(b.left + 10, b.top, b.left + 34, b.bottom);
     if (id == L"network" && status_.connected && status_.wifi)
         c.WifiFan((g.left + g.right) / 2, cy, 12, WifiSteps(status_.signal), t.text);
+    else if (id == L"battery") // the bar's and the menu bar's battery (battery_glyph.h)
+        c.Battery(D2D1::RectF(g.left, cy - 7, g.right, cy + 7), status_.batteryPercent, status_.charging, dim ? t.faint : t.text);
     else
         c.Glyph(glyph, g, 16, dim ? t.faint : t.text);
     if (!label.empty())
@@ -747,9 +749,7 @@ void StartMenu::PaintShelf(Canvas& c, const Theme& t)
         PaintShelfButton(c, t, x, cy, bh, L"tray", L"\uE70E", L"", false);
     }
     if (showStatus_ && status_.battery) {
-        const int level = std::clamp(status_.batteryPercent / 10, 0, 10);
-        const std::wstring glyph(1, wchar_t((status_.charging ? 0xEBAB : 0xEBA0) + level));
-        PaintShelfButton(c, t, x, cy, bh, L"battery", glyph, std::to_wstring(status_.batteryPercent) + L"%", false);
+        PaintShelfButton(c, t, x, cy, bh, L"battery", L"", std::to_wstring(status_.batteryPercent) + L"%", false);
     }
     if (showStatus_ && status_.audio) {
         const wchar_t* volGlyph = status_.muted ? L"\uE74F" : status_.volume < 34 ? L"\uE993" : status_.volume < 67 ? L"\uE994" : L"\uE995";
