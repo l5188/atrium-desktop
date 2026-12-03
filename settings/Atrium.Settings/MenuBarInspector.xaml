@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The menu bar's inspector (MainWindow.MenuBar.cs wires it): on, its look, the entries it shows. -->
+<UserControl
+    x:Class="Atrium.Settings.MenuBarInspector"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Atrium.Settings">
+
+    <StackPanel Style="{StaticResource InspectorPageStyle}">
+        <StackPanel>
+            <TextBlock Text="Menu bar" Style="{StaticResource SectionStyle}" />
+            <local:ToggleTile x:Name="MenuBarSwitch" x:FieldModifier="internal" Title="Menu bar" SwitchName="Menu bar" Flat="True"
+                              Note="A menu bar at the top of the main display, as on macOS: Atrium at the left opens these settings, the status and time are on the right. Maximized windows end below it." />
+            <StackPanel Style="{StaticResource FlatRowStyle}">
+                <TextBlock Text="Menu bar style" Style="{StaticResource RowTitleStyle}" />
+                <local:SegmentTrack>
+                    <RadioButton x:Name="MenuBarLight" x:FieldModifier="internal" GroupName="menubarstyle" Content="Light" Tag="light"
+                                 Style="{StaticResource SegmentStyle}" />
+                    <RadioButton x:Name="MenuBarDark" x:FieldModifier="internal" GroupName="menubarstyle" Content="Dark" Tag="dark"
+                                 Style="{StaticResource SegmentStyle}" />
+                    <RadioButton x:Name="MenuBarTransparent" x:FieldModifier="internal" GroupName="menubarstyle" Content="Transparent" Tag="transparent"
+                                 Style="{StaticResource SegmentStyle}" />
+                </local:SegmentTrack>
+            </StackPanel>
+        </StackPanel>
+        <StackPanel x:Name="MenuBarItemTiles" x:FieldModifier="internal">
+            <TextBlock Text="Show on the menu bar" Style="{StaticResource SectionStyle}" />
+            <local:ToggleTile Tag="atrium" Title="Atrium" SwitchName="Atrium" Flat="True"
+                              Note="At the left, where macOS has its Apple menu: a click opens these settings." />
+            <local:ToggleTile Tag="settings" Title="Settings" SwitchName="Settings" Flat="True"
+                              Note="Opens Windows' Settings." />
+            <local:ToggleTile Tag="files" Title="Files" SwitchName="Files" Flat="True"
+                              Note="Opens File Explorer." />
+            <local:ToggleTile Tag="ime" Title="Input method" SwitchName="Input method" Flat="True" />
+            <local:ToggleTile Tag="weather" Title="Weather" SwitchName="Weather" Flat="True" />
+            <local:ToggleTile Tag="bluetooth" Title="Bluetooth" SwitchName="Bluetooth" Flat="True" />
+            <local:ToggleTile Tag="battery" Title="Battery" SwitchName="Battery" Flat="True" />
+            <local:ToggleTile Tag="network" Title="Network" SwitchName="Network" Flat="True" />
+            <local:ToggleTile Tag="search" Title="Search" SwitchName="Search" Flat="True" />
+            <local:ToggleTile Tag="control" Title="Control centre" SwitchName="Control centre" Flat="True" />
+            <local:ToggleTile Tag="clock" Title="Date and time" SwitchName="Date and time" Flat="True"
+                              Note="Battery and Bluetooth only show where the computer has them. The weather is fetched every half hour while it shows." />
+        </StackPanel>
+    </StackPanel>
+</UserControl>

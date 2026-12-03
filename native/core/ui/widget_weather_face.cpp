@@ -108,10 +108,11 @@ void PaintPrecipitation(Canvas& c, Sky sky, float cx, float cy, float s, WidgetI
 
 // macOS's weather symbols in their colours: a yellow sun, a pale moon, white clouds, blue rain
 // (IconColors: grey clouds over bright glass, all white on the dimmed glass).
-// event: 1 a sunrise, 2 a sunset (a half sun on the horizon, an arrow up or down).
-void WeatherIcon(Canvas& c, int code, bool day, float cx, float cy, float s, int event, WidgetInk ink)
+// event: 1 a sunrise, 2 a sunset (a half sun on the horizon, an arrow up or down). `colors`: other
+// colours than the ink's.
+void WeatherIcon(Canvas& c, int code, bool day, float cx, float cy, float s, int event, WidgetInk ink, const IconInk* colors = nullptr)
 {
-    const IconInk k = IconColors(ink);
+    const IconInk k = colors ? *colors : IconColors(ink);
     if (event) {
         PaintSunEvent(c, cx, cy, s, event, k);
         return;
@@ -203,6 +204,13 @@ void PaintWeatherDaily(Canvas& c, const Weather& w, const WidgetPal& p, float fw
 }
 
 } // namespace
+
+void PaintWeatherSymbol(Canvas& c, int code, bool day, float cx, float cy, float size, D2D1_COLOR_F ink)
+{
+    // As the dimmed widgets' white symbols (WidgetInk::Mono), in `ink`: the sun a little lighter, so a cloud shows over it.
+    const IconInk k{WidgetAlpha(ink, 0.72f), WidgetAlpha(ink, 0.9f), ink, WidgetAlpha(ink, 0.8f), WidgetAlpha(ink, 0.85f), ink};
+    WeatherIcon(c, code, day, cx, cy, size, 0, WidgetInk::Mono, &k);
+}
 
 // The full-colour weather widget's sky, top and bottom: blue by day, navy by night, greyer
 // under clouds, rain and fog (as macOS's Weather).

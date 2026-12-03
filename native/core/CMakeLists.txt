@@ -1,5 +1,7 @@
 # Atrium: resident process (glass bar, tray icon, settings pipe).
 
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/WX;/permissive-;/utf-8;/DUNICODE;/D_UNICODE>")
+
 # HLSL is compiled at build time into headers; the runtime needs no compiler.
 find_program(ATRIUM_FXC fxc
     HINTS "$ENV{WindowsSdkVerBinPath}/x64"
@@ -32,8 +34,6 @@ add_library(atrium_core_lib STATIC
     app_menus.cpp
     bar.cpp
     bar_audio.cpp
-    bar_drop.cpp
-    bar_entries.cpp
     bar_input.cpp
     bar_layout.cpp
     bar_render.cpp
@@ -53,6 +53,7 @@ add_library(atrium_core_lib STATIC
     localization.cpp
     shell/ime_status.cpp
     shell/keyboard_hook.cpp
+    shell/pipe_io.cpp
     shell/process_integrity.cpp
     shell/shell_icon.cpp
     shell/task_launch.cpp
@@ -100,10 +101,9 @@ add_library(atrium_core_lib STATIC
     shell/jump_list.cpp
     shell/folder_stacks.cpp
     shell/wechat_source.cpp
-    shell/wechat_open.cpp
+    shell/wechat_db.cpp
     shell/feishu_source.cpp
     ui/surface.cpp
-    ui/surface_paint.cpp
     ui/popup_theme.cpp
     ui/canvas.cpp
     ui/start_menu.cpp
@@ -114,7 +114,6 @@ add_library(atrium_core_lib STATIC
     ui/start_menu_paint.cpp
     ui/notifications.cpp
     ui/notification_paint.cpp
-    ui/notification_popup.cpp
     ui/tray_panel.cpp
     ui/tray_panel_popup.cpp
     ui/calendar_panel.cpp
@@ -128,6 +127,7 @@ add_library(atrium_core_lib STATIC
     ui/folder_stack_popup.cpp
     ui/genie_minimize.cpp
     ui/glass_menu.cpp
+    ui/menu_bar.cpp
     ui/ime_bubble.cpp
     ui/ime_bubble_model.cpp
     ui/launchpad.cpp
@@ -135,12 +135,10 @@ add_library(atrium_core_lib STATIC
     ui/launchpad_input.cpp
     ui/launchpad_drag.cpp
     ui/now_playing_card.cpp
+    ui/stage_host.cpp
     ui/stage_manager.cpp
-    ui/stage_drag.cpp
-    ui/stage_close.cpp
     ui/stage_layout.cpp
     ui/stage_paint.cpp
-    ui/stage_restore.cpp
     ui/stage_fade.cpp
     ui/stage_windows.cpp
     ui/window_snapshot.cpp
@@ -151,14 +149,12 @@ add_library(atrium_core_lib STATIC
     ui/window_peek.cpp
     ui/window_preview.cpp
     ui/widget_faces.cpp
-    ui/widget_calendar_face.cpp
     ui/widget_weather_face.cpp
-    ui/widget_network_face.cpp
     shell/notification_listener.cpp
     shell/usb_volume.cpp
     render/bar_painter.cpp
-    render/bar_item_painter.cpp
     render/bar_extras_painter.cpp
+    render/battery_glyph.cpp
     render/ime_glyph.cpp
     render/hover_wave.cpp
     render/capture.cpp
@@ -182,7 +178,7 @@ endif()
 target_link_libraries(atrium_core_lib PUBLIC
     windowsapp d3d11 dxgi dxguid dcomp d2d1 dwrite shcore user32 gdi32 shell32 ole32
     dwmapi version propsys shlwapi oleaut32 uuid imm32 powrprof wlanapi windowscodecs winhttp setupapi taskschd
-    iphlpapi advapi32 comctl32 icu wbemuuid secur32 winsqlite3)
+    iphlpapi advapi32 comctl32 icu wbemuuid secur32 winsqlite3 bcrypt)
 
 add_executable(atrium_core WIN32 main.cpp app_launch.cpp app_runtime.cpp app_bars.cpp app_handlers.cpp core.rc core.manifest)
 # build/win-x64/<Config>/Atrium.exe

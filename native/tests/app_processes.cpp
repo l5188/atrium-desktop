@@ -2,6 +2,7 @@
 #include "shell/task_model.h"
 #include "shell/task_rules.h"
 
+#include <gtest/gtest.h>
 #include <windows.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
@@ -15,18 +16,8 @@ using namespace atrium;
 namespace fs = std::filesystem;
 
 namespace {
+
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
-
-bool g_failed = false;
-
-bool Require(bool condition, const char* message)
-{
-    if (condition)
-        return true;
-    std::cerr << "FAIL: " << message << '\n';
-    g_failed = true;
-    return false;
-}
 
 Handle Spawn(const fs::path& exe, const std::vector<std::wstring>& arguments)
 {
@@ -36,9 +27,10 @@ Handle Spawn(const fs::path& exe, const std::vector<std::wstring>& arguments)
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!Require(CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) != FALSE,
-                 "start isolated probe process"))
+    if (CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) == FALSE) {
+        std::cerr << "FAIL: start isolated probe process\n";
         return Handle(nullptr, CloseHandle);
+    }
     CloseHandle(process.hThread);
     return Handle(process.hProcess, CloseHandle);
 }
@@ -46,8 +38,10 @@ Handle Spawn(const fs::path& exe, const std::vector<std::wstring>& arguments)
 Handle FindProcess(const fs::path& exe)
 {
     Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), CloseHandle);
-    if (!Require(snapshot.get() != INVALID_HANDLE_VALUE, "snapshot probe processes"))
+    if (snapshot.get() == INVALID_HANDLE_VALUE) {
+        ADD_FAILURE() << "snapshot probe processes";
         return Handle(nullptr, CloseHandle);
+    }
     PROCESSENTRY32W entry{};
     entry.dwSize = sizeof(entry);
     for (BOOL more = Process32FirstW(snapshot.get(), &entry); more; more = Process32NextW(snapshot.get(), &entry)) {
@@ -61,6 +55,14 @@ Handle FindProcess(const fs::path& exe)
     return Handle(nullptr, CloseHandle);
 }
 
+fs::path SelfPath()
+{
+    wchar_t self[32768]{};
+    const DWORD len = GetModuleFileNameW(nullptr, self, ARRAYSIZE(self));
+    EXPECT_NE(len, 0u) << "read test executable path";
+    return len != 0 ? fs::path(self) : fs::path{};
+}
+
 struct Fixture {
     fs::path root;
     std::vector<fs::path> copies;
@@ -69,8 +71,10 @@ struct Fixture {
     Fixture()
     {
         wchar_t temporary[MAX_PATH]{};
-        if (!Require(GetTempPathW(ARRAYSIZE(temporary), temporary) != 0, "read temporary directory"))
+        if (GetTempPathW(ARRAYSIZE(temporary), temporary) == 0) {
+            ADD_FAILURE() << "read temporary directory";
             return;
+        }
         root = fs::path(temporary) / (L"Atrium-process-tests-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         fs::create_directory(root);
     }
@@ -112,105 +116,6 @@ struct Fixture {
     }
 };
 
-void CheckSharedFolders()
-{
-    auto known = [](REFKNOWNFOLDERID id) {
-        PWSTR raw = nullptr;
-        const HRESULT hr = SHGetKnownFolderPath(id, 0, nullptr, &raw);
-        const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> guard(raw, CoTaskMemFree);
-        if (!Require(SUCCEEDED(hr) && raw != nullptr, "query known folder path"))
-            return fs::path{};
-        return fs::path(raw);
-    };
-    wchar_t buffer[MAX_PATH]{};
-    if (!Require(GetWindowsDirectoryW(buffer, ARRAYSIZE(buffer)) != 0, "read Windows directory"))
-        return;
-    const fs::path windowsDir(buffer);
-    if (!Require(GetSystemDirectoryW(buffer, ARRAYSIZE(buffer)) != 0, "read System32 directory"))
-        return;
-    const fs::path systemDir(buffer);
-    if (!Require(GetTempPathW(ARRAYSIZE(buffer), buffer) != 0, "read temporary directory"))
-        return;
-    const fs::path tempDir(buffer);
-    const fs::path programFiles = known(FOLDERID_ProgramFiles);
-    const fs::path downloads = known(FOLDERID_Downloads);
-    const fs::path localAppData = known(FOLDERID_LocalAppData);
-    if (programFiles.empty() || downloads.empty() || localAppData.empty())
-        return;
-
-    Require(IsSharedAppFolder(L""), "empty folder is treated as shared");
-    Require(IsSharedAppFolder(L"C:\\"), "drive root is treated as shared");
-    Require(IsSharedAppFolder(L"c:/"), "drive root with forward slash is treated as shared");
-    Require(IsSharedAppFolder(windowsDir.wstring()), "Windows directory root is shared");
-    Require(!IsSharedAppFolder((windowsDir / L"CustomApp").wstring()), "Windows subdirectory outside System32/SysWOW64 is allowed");
-    Require(IsSharedAppFolder(systemDir.wstring()), "System32 is shared");
-    Require(IsSharedAppFolder((systemDir / L"WindowsPowerShell\\v1.0\\").wstring()), "System32 subdirectory is shared");
-    Require(IsSharedAppFolder((systemDir.wstring() + L"/WindowsPowerShell//v1.0")), "normalized System32 subdirectory is shared");
-    if (GetSystemWow64DirectoryW(buffer, ARRAYSIZE(buffer)) != 0) {
-        const fs::path sysWow64(buffer);
-        Require(IsSharedAppFolder(sysWow64.wstring()), "SysWOW64 is shared");
-        Require(IsSharedAppFolder((sysWow64 / L"WindowsPowerShell\\v1.0\\").wstring()), "SysWOW64 subdirectory is shared");
-    }
-    Require(IsSharedAppFolder(programFiles.wstring()), "Program Files root is shared");
-    Require(IsSharedAppFolder(downloads.wstring()), "Downloads root is shared");
-    Require(IsSharedAppFolder(tempDir.wstring()), "Temp root is shared");
-    Require(!IsSharedAppFolder(L"C:\\Program Files\\MyApp\\"), "dedicated Program Files app folder is not shared");
-    Require(!IsSharedAppFolder((programFiles / L"MyApp").wstring()), "Program Files app subfolder is not shared");
-    Require(!IsSharedAppFolder((localAppData / L"Programs\\MyApp\\").wstring()), "LocalAppData Programs app folder is not shared");
-}
-
-void CheckTermination(const fs::path& self)
-{
-    Require(!CanTerminateApp({}), "missing identity is disabled");
-    Require(!CanTerminateApp({L"C:\\Windows\\EXPLORER.EXE", {}}), "Explorer is protected regardless of case");
-    Require(!CanTerminateApp({L"C:\\Windows\\System32\\ApplicationFrameHost.exe", L"app!id"}), "shared UWP host is protected");
-    Require(CanTerminateApp({{}, L"package!app"}), "packaged apps can use AUMID alone");
-
-    Fixture fixture;
-    if (fixture.root.empty())
-        return;
-    Require(!IsSharedAppFolder((fixture.root / L"app").wstring()), "isolated test app folder is not shared");
-    const auto app = fixture.Copy(self, L"app", L"probe.exe");
-    // The app starts a helper from its own folder, which starts another program from elsewhere.
-    const auto helper = fixture.Copy(self, L"app\\bin", L"helper.exe");
-    const auto grandchild = fixture.Copy(self, L"game", L"background.exe");
-    const auto unrelated = fixture.Copy(self, L"unrelated", L"probe.exe");
-    const auto shell = fixture.Copy(self, L"shell", L"explorer.exe");
-    const auto eventName = L"Local\\AtriumProcessTests-" + std::to_wstring(GetCurrentProcessId());
-    Handle ready(CreateEventW(nullptr, TRUE, FALSE, eventName.c_str()), CloseHandle);
-    if (!Require(bool(ready), "create probe readiness event"))
-        return;
-    fixture.children.push_back(Spawn(app, {L"--probe", eventName, helper.wstring(), grandchild.wstring()}));
-    if (!Require(bool(fixture.children.back()), "start probe root") ||
-        !Require(WaitForSingleObject(ready.get(), 5000) == WAIT_OBJECT_0, "helper tree is ready"))
-        return;
-    fixture.children.push_back(FindProcess(helper));
-    fixture.children.push_back(FindProcess(grandchild));
-    if (!Require(bool(fixture.children[1]) && bool(fixture.children[2]), "capture helper tree handles"))
-        return;
-    fixture.children.push_back(Spawn(app, {L"--probe", eventName}));
-    fixture.children.push_back(Spawn(unrelated, {L"--probe", eventName}));
-    fixture.children.push_back(Spawn(shell, {L"--probe", eventName}));
-    if (!Require(bool(fixture.children[3]) && bool(fixture.children[4]) && bool(fixture.children[5]), "start sibling probes"))
-        return;
-
-    std::wstring upperPath = app.wstring();
-    CharUpperBuffW(upperPath.data(), DWORD(upperPath.size()));
-    const AppProcessIdentity target{upperPath, {}};
-    Require(TerminateAppProcesses({&target, 1}), "end application and background processes");
-    for (size_t i : {0, 1, 3})
-        Require(WaitForSingleObject(fixture.children[i].get(), 5000) == WAIT_OBJECT_0, "app, its helper and background instance exit");
-    Require(WaitForSingleObject(fixture.children[2].get(), 0) == WAIT_TIMEOUT, "a program the app started from elsewhere stays alive");
-    Require(WaitForSingleObject(fixture.children[4].get(), 0) == WAIT_TIMEOUT, "same filename in another directory stays alive");
-
-    const AppProcessIdentity shellTarget{shell.wstring(), {}};
-    Require(TerminateAppProcesses({&shellTarget, 1}), "protected hosts are skipped");
-    Require(WaitForSingleObject(fixture.children[5].get(), 0) == WAIT_TIMEOUT, "Explorer process is never terminated");
-    const AppProcessIdentity selfTarget{self.wstring(), {}};
-    Require(TerminateAppProcesses({&selfTarget, 1}), "current process is protected");
-    Require(WaitForSingleObject(fixture.children[4].get(), 0) == WAIT_TIMEOUT, "current process descendants stay alive when it is skipped");
-}
-
 IconImage MakeBadge(int size, uint8_t r, uint8_t g, uint8_t b, bool splitPattern = false)
 {
     std::vector<uint8_t> px(static_cast<size_t>(size) * static_cast<size_t>(size) * 4, 0);
@@ -228,77 +133,176 @@ IconImage MakeBadge(int size, uint8_t r, uint8_t g, uint8_t b, bool splitPattern
     return IconImage::FromBgra(size, size, std::move(px));
 }
 
-void CheckTaskRules()
+TEST(AppProcessesTest, SharedFolders)
 {
-    Require(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, false, 1200, 800), "normal overlapped window is accepted");
-    Require(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, true, 0, 0), "iconic window with zero rect is accepted");
-    Require(IsTaskbarWindowCandidate(WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, 0, false, false, 1280, 720),
-            "frameless Chrome/Electron window with WS_SYSMENU|WS_MINIMIZEBOX is accepted");
-    Require(IsTaskbarWindowCandidate(WS_POPUP, WS_EX_TOPMOST, false, false, 800, 600), "large frameless WS_POPUP window is accepted");
-    Require(!IsTaskbarWindowCandidate(WS_POPUP, WS_EX_TOPMOST, false, false, 200, 60), "small floating horizontal WS_POPUP widget is rejected");
-    Require(!IsTaskbarWindowCandidate(WS_POPUP, WS_EX_TOPMOST, false, false, 64, 64), "small floating 64x64 WS_POPUP widget is rejected");
-    Require(!IsTaskbarWindowCandidate(WS_POPUP, WS_EX_NOACTIVATE, false, false, 120, 240), "small floating vertical WS_POPUP widget is rejected");
-    Require(!IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_APPWINDOW, false, false, 1920, 1080),
-            "click-through layered overlay is rejected");
-    Require(!IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_APPWINDOW, false, false, 1200, 800),
-            "WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE is rejected even with WS_EX_APPWINDOW");
-    Require(!IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, false, 0, 0), "zero-size non-iconic window is rejected");
-    Require(!IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, true, false, 800, 600), "owned window without WS_EX_APPWINDOW is rejected");
-    Require(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW, true, false, 800, 600), "owned window with WS_EX_APPWINDOW is accepted");
+    auto known = [](REFKNOWNFOLDERID id) {
+        PWSTR raw = nullptr;
+        const HRESULT hr = SHGetKnownFolderPath(id, 0, nullptr, &raw);
+        const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> guard(raw, CoTaskMemFree);
+        EXPECT_TRUE(SUCCEEDED(hr) && raw != nullptr) << "query known folder path";
+        return (SUCCEEDED(hr) && raw != nullptr) ? fs::path(raw) : fs::path{};
+    };
+    wchar_t buffer[MAX_PATH]{};
+    ASSERT_NE(GetWindowsDirectoryW(buffer, ARRAYSIZE(buffer)), 0u) << "read Windows directory";
+    const fs::path windowsDir(buffer);
+    ASSERT_NE(GetSystemDirectoryW(buffer, ARRAYSIZE(buffer)), 0u) << "read System32 directory";
+    const fs::path systemDir(buffer);
+    ASSERT_NE(GetTempPathW(ARRAYSIZE(buffer), buffer), 0u) << "read temporary directory";
+    const fs::path tempDir(buffer);
+    const fs::path programFiles = known(FOLDERID_ProgramFiles);
+    const fs::path downloads = known(FOLDERID_Downloads);
+    const fs::path localAppData = known(FOLDERID_LocalAppData);
+    ASSERT_FALSE(programFiles.empty());
+    ASSERT_FALSE(downloads.empty());
+    ASSERT_FALSE(localAppData.empty());
 
-    Require(AllowsMultipleWindows(PinnedApp{L"Explorer", L"C:\\Windows\\explorer.exe", {}, L"Microsoft.Windows.Explorer", std::nullopt}),
-            "Explorer defaults to multiple windows when unspecified");
-    Require(!AllowsMultipleWindows(PinnedApp{L"Explorer", L"C:\\Windows\\explorer.exe", {}, L"Microsoft.Windows.Explorer", false}),
-            "explicit multipleWindows=false overrides Explorer default");
-    Require(!AllowsMultipleWindows(PinnedApp{L"Explorer", {}, {}, L"Microsoft.Windows.Explorer", false}),
-            "explicit multipleWindows=false overrides Explorer AUMID default");
-    Require(AllowsMultipleWindows(PinnedApp{L"Chrome", L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", {}, {}, std::nullopt}),
-            "browsers default to multiple windows when unspecified");
-    Require(!AllowsMultipleWindows(PinnedApp{L"Notes", L"C:\\Apps\\notes.exe", {}, {}, std::nullopt}),
-            "other desktop apps default to single-window activation");
-    Require(AllowsMultipleWindows(PinnedApp{L"Notes", L"C:\\Apps\\notes.exe", {}, {}, true}),
-            "explicit multipleWindows=true enables new windows for other apps");
+    EXPECT_TRUE(IsSharedAppFolder(L"")) << "empty folder is treated as shared";
+    EXPECT_TRUE(IsSharedAppFolder(L"C:\\")) << "drive root is treated as shared";
+    EXPECT_TRUE(IsSharedAppFolder(L"c:/")) << "drive root with forward slash is treated as shared";
+    EXPECT_TRUE(IsSharedAppFolder(windowsDir.wstring())) << "Windows directory root is shared";
+    EXPECT_FALSE(IsSharedAppFolder((windowsDir / L"CustomApp").wstring())) << "Windows subdirectory outside System32/SysWOW64 is allowed";
+    EXPECT_TRUE(IsSharedAppFolder(systemDir.wstring())) << "System32 is shared";
+    EXPECT_TRUE(IsSharedAppFolder((systemDir / L"WindowsPowerShell\\v1.0\\").wstring())) << "System32 subdirectory is shared";
+    EXPECT_TRUE(IsSharedAppFolder((systemDir.wstring() + L"/WindowsPowerShell//v1.0"))) << "normalized System32 subdirectory is shared";
+    if (GetSystemWow64DirectoryW(buffer, ARRAYSIZE(buffer)) != 0) {
+        const fs::path sysWow64(buffer);
+        EXPECT_TRUE(IsSharedAppFolder(sysWow64.wstring())) << "SysWOW64 is shared";
+        EXPECT_TRUE(IsSharedAppFolder((sysWow64 / L"WindowsPowerShell\\v1.0\\").wstring())) << "SysWOW64 subdirectory is shared";
+    }
+    EXPECT_TRUE(IsSharedAppFolder(programFiles.wstring())) << "Program Files root is shared";
+    EXPECT_TRUE(IsSharedAppFolder(downloads.wstring())) << "Downloads root is shared";
+    EXPECT_TRUE(IsSharedAppFolder(tempDir.wstring())) << "Temp root is shared";
+    EXPECT_FALSE(IsSharedAppFolder(L"C:\\Program Files\\MyApp\\")) << "dedicated Program Files app folder is not shared";
+    EXPECT_FALSE(IsSharedAppFolder((programFiles / L"MyApp").wstring())) << "Program Files app subfolder is not shared";
+    EXPECT_FALSE(IsSharedAppFolder((localAppData / L"Programs\\MyApp\\").wstring())) << "LocalAppData Programs app folder is not shared";
+}
+
+TEST(AppProcessesTest, Termination)
+{
+    const fs::path self = SelfPath();
+    ASSERT_FALSE(self.empty());
+
+    EXPECT_FALSE(CanTerminateApp({})) << "missing identity is disabled";
+    EXPECT_FALSE(CanTerminateApp({L"C:\\Windows\\EXPLORER.EXE", {}})) << "Explorer is protected regardless of case";
+    EXPECT_FALSE(CanTerminateApp({L"C:\\Windows\\System32\\ApplicationFrameHost.exe", L"app!id"})) << "shared UWP host is protected";
+    EXPECT_TRUE(CanTerminateApp({{}, L"package!app"})) << "packaged apps can use AUMID alone";
+
+    Fixture fixture;
+    ASSERT_FALSE(fixture.root.empty());
+    EXPECT_FALSE(IsSharedAppFolder((fixture.root / L"app").wstring())) << "isolated test app folder is not shared";
+    const auto app = fixture.Copy(self, L"app", L"probe.exe");
+    // The app starts a helper from its own folder, which starts another program from elsewhere.
+    const auto helper = fixture.Copy(self, L"app\\bin", L"helper.exe");
+    const auto grandchild = fixture.Copy(self, L"game", L"background.exe");
+    const auto unrelated = fixture.Copy(self, L"unrelated", L"probe.exe");
+    const auto shell = fixture.Copy(self, L"shell", L"explorer.exe");
+    const auto eventName = L"Local\\AtriumProcessTests-" + std::to_wstring(GetCurrentProcessId());
+    Handle ready(CreateEventW(nullptr, TRUE, FALSE, eventName.c_str()), CloseHandle);
+    ASSERT_TRUE(bool(ready)) << "create probe readiness event";
+    fixture.children.push_back(Spawn(app, {L"--probe", eventName, helper.wstring(), grandchild.wstring()}));
+    ASSERT_TRUE(bool(fixture.children.back())) << "start probe root";
+    ASSERT_EQ(WaitForSingleObject(ready.get(), 5000), WAIT_OBJECT_0) << "helper tree is ready";
+    fixture.children.push_back(FindProcess(helper));
+    fixture.children.push_back(FindProcess(grandchild));
+    ASSERT_TRUE(bool(fixture.children[1]) && bool(fixture.children[2])) << "capture helper tree handles";
+    fixture.children.push_back(Spawn(app, {L"--probe", eventName}));
+    fixture.children.push_back(Spawn(unrelated, {L"--probe", eventName}));
+    fixture.children.push_back(Spawn(shell, {L"--probe", eventName}));
+    ASSERT_TRUE(bool(fixture.children[3]) && bool(fixture.children[4]) && bool(fixture.children[5])) << "start sibling probes";
+
+    std::wstring upperPath = app.wstring();
+    CharUpperBuffW(upperPath.data(), DWORD(upperPath.size()));
+    const AppProcessIdentity target{upperPath, {}};
+    EXPECT_TRUE(TerminateAppProcesses({&target, 1})) << "end application and background processes";
+    for (size_t i : {0, 1, 3})
+        EXPECT_EQ(WaitForSingleObject(fixture.children[i].get(), 5000), WAIT_OBJECT_0) << "app, its helper and background instance exit";
+    EXPECT_EQ(WaitForSingleObject(fixture.children[2].get(), 0), static_cast<DWORD>(WAIT_TIMEOUT)) << "a program the app started from elsewhere stays alive";
+    EXPECT_EQ(WaitForSingleObject(fixture.children[4].get(), 0), static_cast<DWORD>(WAIT_TIMEOUT)) << "same filename in another directory stays alive";
+
+    const AppProcessIdentity shellTarget{shell.wstring(), {}};
+    EXPECT_TRUE(TerminateAppProcesses({&shellTarget, 1})) << "protected hosts are skipped";
+    EXPECT_EQ(WaitForSingleObject(fixture.children[5].get(), 0), static_cast<DWORD>(WAIT_TIMEOUT)) << "Explorer process is never terminated";
+    const AppProcessIdentity selfTarget{self.wstring(), {}};
+    EXPECT_TRUE(TerminateAppProcesses({&selfTarget, 1})) << "current process is protected";
+    EXPECT_EQ(WaitForSingleObject(fixture.children[4].get(), 0), static_cast<DWORD>(WAIT_TIMEOUT))
+        << "current process descendants stay alive when it is skipped";
+}
+
+TEST(AppProcessesTest, TaskRules)
+{
+    EXPECT_TRUE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, false, 1200, 800)) << "normal overlapped window is accepted";
+    EXPECT_TRUE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, true, 0, 0)) << "iconic window with zero rect is accepted";
+    EXPECT_TRUE(IsTaskbarWindowCandidate(WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, 0, false, false, 1280, 720))
+        << "frameless Chrome/Electron window with WS_SYSMENU|WS_MINIMIZEBOX is accepted";
+    EXPECT_TRUE(IsTaskbarWindowCandidate(WS_POPUP, WS_EX_TOPMOST, false, false, 800, 600)) << "large frameless WS_POPUP window is accepted";
+    EXPECT_FALSE(IsTaskbarWindowCandidate(WS_POPUP, WS_EX_TOPMOST, false, false, 200, 60)) << "small floating horizontal WS_POPUP widget is rejected";
+    EXPECT_FALSE(IsTaskbarWindowCandidate(WS_POPUP, WS_EX_TOPMOST, false, false, 64, 64)) << "small floating 64x64 WS_POPUP widget is rejected";
+    EXPECT_FALSE(IsTaskbarWindowCandidate(WS_POPUP, WS_EX_NOACTIVATE, false, false, 120, 240)) << "small floating vertical WS_POPUP widget is rejected";
+    EXPECT_FALSE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_APPWINDOW, false, false, 1920, 1080))
+        << "click-through layered overlay is rejected";
+    EXPECT_FALSE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_APPWINDOW, false, false, 1200, 800))
+        << "WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE is rejected even with WS_EX_APPWINDOW";
+    EXPECT_FALSE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, false, false, 0, 0)) << "zero-size non-iconic window is rejected";
+    EXPECT_FALSE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, 0, true, false, 800, 600)) << "owned window without WS_EX_APPWINDOW is rejected";
+    EXPECT_TRUE(IsTaskbarWindowCandidate(WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW, true, false, 800, 600)) << "owned window with WS_EX_APPWINDOW is accepted";
+
+    EXPECT_TRUE(AllowsMultipleWindows(PinnedApp{L"Explorer", L"C:\\Windows\\explorer.exe", {}, L"Microsoft.Windows.Explorer", std::nullopt}))
+        << "Explorer defaults to multiple windows when unspecified";
+    EXPECT_FALSE(AllowsMultipleWindows(PinnedApp{L"Explorer", L"C:\\Windows\\explorer.exe", {}, L"Microsoft.Windows.Explorer", false}))
+        << "explicit multipleWindows=false overrides Explorer default";
+    EXPECT_FALSE(AllowsMultipleWindows(PinnedApp{L"Explorer", {}, {}, L"Microsoft.Windows.Explorer", false}))
+        << "explicit multipleWindows=false overrides Explorer AUMID default";
+    EXPECT_TRUE(AllowsMultipleWindows(PinnedApp{L"Chrome", L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", {}, {}, std::nullopt}))
+        << "browsers default to multiple windows when unspecified";
+    EXPECT_FALSE(AllowsMultipleWindows(PinnedApp{L"Notes", L"C:\\Apps\\notes.exe", {}, {}, std::nullopt}))
+        << "other desktop apps default to single-window activation";
+    EXPECT_TRUE(AllowsMultipleWindows(PinnedApp{L"Notes", L"C:\\Apps\\notes.exe", {}, {}, true}))
+        << "explicit multipleWindows=true enables new windows for other apps";
 
     const IconImage badge32 = MakeBadge(32, 220, 40, 40);
     const IconImage badge64 = MakeBadge(64, 220, 40, 40);
     const IconImage blue64 = MakeBadge(64, 40, 40, 220);
     const IconImage split64 = MakeBadge(64, 220, 40, 40, true);
     const IconImage empty;
-    Require(!ImagesVisuallyDifferent(badge32, badge64), "identical badge at 32x32 and 64x64 compares equal");
-    Require(ImagesVisuallyDifferent(badge32, blue64), "red vs blue badges compare different");
-    Require(ImagesVisuallyDifferent(badge64, split64), "distinct badge patterns compare different");
-    Require(!ImagesVisuallyDifferent(empty, empty), "two empty images compare safe and equal");
-    Require(ImagesVisuallyDifferent(empty, badge32), "empty vs valid image is safe");
+    EXPECT_FALSE(ImagesVisuallyDifferent(badge32, badge64)) << "identical badge at 32x32 and 64x64 compares equal";
+    EXPECT_TRUE(ImagesVisuallyDifferent(badge32, blue64)) << "red vs blue badges compare different";
+    EXPECT_TRUE(ImagesVisuallyDifferent(badge64, split64)) << "distinct badge patterns compare different";
+    EXPECT_FALSE(ImagesVisuallyDifferent(empty, empty)) << "two empty images compare safe and equal";
+    EXPECT_TRUE(ImagesVisuallyDifferent(empty, badge32)) << "empty vs valid image is safe";
 }
 
-void CheckPendingRestores()
+TEST(AppProcessesTest, PendingRestores)
 {
-    const HWND a = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1001)), b = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1002)),
-               c = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1003));
+    const HWND a = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1001));
+    const HWND b = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1002));
+    const HWND c = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1003));
     std::vector<PendingRestore> pending{{a, 2000}, {b, 2000}, {c, 3000}};
     auto ready = TakeRestored(pending, 1000, [&](HWND h) { return h == a ? WindowShow::Shown : h == b ? WindowShow::Gone : WindowShow::Minimized; });
-    Require(ready.size() == 1 && ready[0] == a && pending.size() == 1 && pending[0].window == c, "a restored window is taken, a gone one dropped");
+    EXPECT_TRUE(ready.size() == 1 && ready[0] == a && pending.size() == 1 && pending[0].window == c) << "a restored window is taken, a gone one dropped";
     ready = TakeRestored(pending, 3000, [](HWND) { return WindowShow::Minimized; });
-    Require(ready.empty() && pending.empty(), "a window still minimized at its deadline is dropped, not activated");
+    EXPECT_TRUE(ready.empty() && pending.empty()) << "a window still minimized at its deadline is dropped, not activated";
 }
 
-void CheckHiddenMainWindow()
+TEST(AppProcessesTest, HiddenMainWindow)
 {
-    Require(PickHiddenMainWindow({}) == -1, "no hidden window, none picked");
-    Require(PickHiddenMainWindow({{{0, 0, 1200, 800}, WS_OVERLAPPEDWINDOW, 0, true},
-                                  {{0, 0, 1200, 800}, WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW, false},
-                                  {{100, 100, 299, 300}, WS_OVERLAPPEDWINDOW, 0, false},
-                                  {{100, 100, 400, 249}, WS_OVERLAPPEDWINDOW, 0, false}}) == -1,
-            "owned, tool and small windows are never the main one");
-    Require(PickHiddenMainWindow({{{0, 0, 1920, 1080}, WS_POPUP | WS_THICKFRAME, 0, false},
-                                  {{0, 0, 400, 300}, WS_OVERLAPPEDWINDOW, 0, false},
-                                  {{152, 152, 2880, 1591}, WS_CAPTION | WS_THICKFRAME, 0, false}}) == 2,
-            "the largest captioned window comes before a larger uncaptioned one");
-    Require(PickHiddenMainWindow({{{0, 0, 300, 200}, WS_POPUP | WS_THICKFRAME, 0, false}, {{0, 0, 1280, 800}, WS_POPUP | WS_THICKFRAME, 0, false}}) == 1,
-            "among uncaptioned custom-chrome windows the largest");
-    Require(PickHiddenMainWindow({{{0, 0, 1134, 361}, WS_POPUP, 0, false}, {{0, 0, 1134, 361}, WS_POPUP, WS_EX_TOPMOST, false}}) == -1,
-            "frameless popup overlays without app frame style are skipped");
+    EXPECT_EQ(PickHiddenMainWindow({}), -1) << "no hidden window, none picked";
+    EXPECT_EQ(PickHiddenMainWindow({{{0, 0, 1200, 800}, WS_OVERLAPPEDWINDOW, 0, true},
+                                    {{0, 0, 1200, 800}, WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW, false},
+                                    {{100, 100, 299, 300}, WS_OVERLAPPEDWINDOW, 0, false},
+                                    {{100, 100, 400, 249}, WS_OVERLAPPEDWINDOW, 0, false}}),
+              -1)
+        << "owned, tool and small windows are never the main one";
+    EXPECT_EQ(PickHiddenMainWindow({{{0, 0, 1920, 1080}, WS_POPUP | WS_THICKFRAME, 0, false},
+                                    {{0, 0, 400, 300}, WS_OVERLAPPEDWINDOW, 0, false},
+                                    {{152, 152, 2880, 1591}, WS_CAPTION | WS_THICKFRAME, 0, false}}),
+              2)
+        << "the largest captioned window comes before a larger uncaptioned one";
+    EXPECT_EQ(PickHiddenMainWindow({{{0, 0, 300, 200}, WS_POPUP | WS_THICKFRAME, 0, false}, {{0, 0, 1280, 800}, WS_POPUP | WS_THICKFRAME, 0, false}}), 1)
+        << "among uncaptioned custom-chrome windows the largest";
+    EXPECT_EQ(PickHiddenMainWindow({{{0, 0, 1134, 361}, WS_POPUP, 0, false}, {{0, 0, 1134, 361}, WS_POPUP, WS_EX_TOPMOST, false}}), -1)
+        << "frameless popup overlays without app frame style are skipped";
 }
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -313,24 +317,17 @@ int wmain(int argc, wchar_t** argv)
                 return 1;
         } else {
             Handle ready(OpenEventW(EVENT_MODIFY_STATE, FALSE, argv[2]), CloseHandle);
-            if (!Require(ready && SetEvent(ready.get()), "signal probe readiness"))
+            if (!ready || !SetEvent(ready.get())) {
+                std::cerr << "FAIL: signal probe readiness\n";
                 return 1;
+            }
         }
         Handle idle(CreateEventW(nullptr, TRUE, FALSE, nullptr), CloseHandle);
         if (idle)
             WaitForSingleObject(idle.get(), INFINITE);
         return 0;
     }
-    wchar_t self[32768]{};
-    if (Require(GetModuleFileNameW(nullptr, self, ARRAYSIZE(self)) != 0, "read test executable path")) {
-        CheckSharedFolders();
-        CheckTermination(self);
-        CheckTaskRules();
-        CheckPendingRestores();
-        CheckHiddenMainWindow();
-    }
-    if (g_failed)
-        return 1;
-    std::cout << "PASS: application termination, taskbar rules, and process isolation\n";
-    return 0;
+
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

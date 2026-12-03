@@ -111,12 +111,25 @@ Require(new BarSettings().StageScrollWrap && BarSettings.FromJson([], new()).Sta
         !BarSettings.FromJson(JsonNode.Parse("""{"stageScrollWrap":"bad"}""")!.AsObject(), scrollWrapOff).StageScrollWrap &&
         !new BarSettings().SameAs(scrollWrapOff),
     "Stage Manager strip scroll wrap is on by default, and off survives round trips, partial updates, and malformed values.");
+var notFullscreenOff = BarSettings.FromJson(JsonNode.Parse("""{"stageNotFullscreen":false}""")!.AsObject(), new());
+Require(new BarSettings().StageNotFullscreen && BarSettings.FromJson([], new()).StageNotFullscreen &&
+        !notFullscreenOff.StageNotFullscreen && !BarSettings.FromJson(notFullscreenOff.ToJson(), new()).StageNotFullscreen &&
+        !BarSettings.FromJson([], notFullscreenOff).StageNotFullscreen &&
+        !BarSettings.FromJson(JsonNode.Parse("""{"stageNotFullscreen":"bad"}""")!.AsObject(), notFullscreenOff).StageNotFullscreen &&
+        !new BarSettings().SameAs(notFullscreenOff),
+    "Stage Manager's flight layer stays clear of full-screen detection by default, and off survives round trips, partial updates, and malformed values.");
 var dragMergeOff = BarSettings.FromJson(JsonNode.Parse("""{"stageDragMerge":false}""")!.AsObject(), new());
 Require(!dragMergeOff.StageDragMerge && !BarSettings.FromJson(dragMergeOff.ToJson(), new()).StageDragMerge &&
         !BarSettings.FromJson([], dragMergeOff).StageDragMerge &&
         !BarSettings.FromJson(JsonNode.Parse("""{"stageDragMerge":"bad"}""")!.AsObject(), dragMergeOff).StageDragMerge &&
         !new BarSettings().SameAs(dragMergeOff),
     "Turning Stage Manager drag merge off must survive round trips, partial updates, malformed values and mark settings dirty.");
+var wechatDbOn = BarSettings.FromJson(JsonNode.Parse("""{"wechatReadDb":true}""")!.AsObject(), new());
+Require(!new BarSettings().WeChatReadDb && !BarSettings.FromJson([], new()).WeChatReadDb && wechatDbOn.WeChatReadDb &&
+        BarSettings.FromJson(wechatDbOn.ToJson(), new()).WeChatReadDb && !new BarSettings().SameAs(wechatDbOn) &&
+        BarSettings.FromJson([], wechatDbOn).WeChatReadDb &&
+        BarSettings.FromJson(JsonNode.Parse("""{"wechatReadDb":"bad"}""")!.AsObject(), wechatDbOn).WeChatReadDb,
+    "WeChatReadDb defaults off, survives round trips, partial updates, malformed values, and marks settings dirty.");
 var excludedDefault = new BarSettings();
 Require(excludedDefault.StageExcluded.SequenceEqual(BarSettings.StageExcludedDefaults) &&
         excludedDefault.StageExcluded.Contains("snippingtool.exe") && excludedDefault.StageExcluded.Contains("microsoft.screensketch_") &&
@@ -198,12 +211,14 @@ Require(settings.DockDisplayMode == original.DockDisplayMode && settings.DockDis
     settings.TaskbarApps == original.TaskbarApps && settings.TaskbarRightPrimaryOnly == original.TaskbarRightPrimaryOnly &&
     settings.NotifyPlacement == original.NotifyPlacement && settings.NotifyFullscreen == original.NotifyFullscreen &&
     settings.HoverRise == original.HoverRise &&
-    settings.WindowsContextMenu == original.WindowsContextMenu,
+    settings.WindowsContextMenu == original.WindowsContextMenu &&
+    settings.StageDisplayMode == original.StageDisplayMode && settings.StageOuterEdge == original.StageOuterEdge,
     "Material presets must preserve monitor, notification and hover-rise choices.");
 foreach (var edit in new Action<BarSettings>[]
 {
     s => s.DockDisplayMode = "fixed", s => s.DockDisplayDelay += 50, s => s.DockDisplay += "other",
-    s => s.DesktopDisplay += "other", s => s.TaskbarApps = "all", s => s.NotifyPlacement = "dock",
+    s => s.DesktopDisplay += "other", s => s.StageDisplayMode = "all", s => s.StageOuterEdge = true,
+    s => s.TaskbarApps = "all", s => s.NotifyPlacement = "dock",
     s => s.NotifyFullscreen = true, s => s.NotifyAlways = true, s => s.NotifyTimeout = 15, s => s.TaskbarRightPrimaryOnly = false,
     s => s.HoverRise = true, s => s.NearEnter += 2, s => s.NearLeave += 2,
 })

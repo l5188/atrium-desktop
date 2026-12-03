@@ -124,8 +124,10 @@ void TaskModel::Impl::DeferActivate(HWND h)
 
 void TaskModel::Impl::ProcessPendingRestores()
 {
-    const auto ready = TakeRestored(pendingRestores, GetTickCount64(),
-                                    [](HWND h) { return ClassifyWindowShow(IsWindow(h) != FALSE, IsWindowVisible(h) != FALSE, IsIconic(h) != FALSE); });
+    const auto ready = TakeRestored(pendingRestores, GetTickCount64(), [](HWND h) {
+        RECT r{};
+        return ClassifyWindowShow(IsWindow(h) != FALSE, IsWindowVisible(h) != FALSE, IsIconic(h) != FALSE, GetWindowRect(h, &r) && AtMinimizedSpot(r));
+    });
     if (pendingRestores.empty() && restoreTimerArmed) {
         KillTimer(ui, kRestoreTimerId);
         restoreTimerArmed = false;

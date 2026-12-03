@@ -2,27 +2,24 @@
 #include "localization.h"
 #include "shell/app_catalog.h"
 
-#include <iostream>
+#include <gtest/gtest.h>
+
 #include <vector>
 
 namespace {
 
-int g_failures = 0;
+class LanguageGuard {
+public:
+    explicit LanguageGuard(const std::wstring& lang) { atrium::SetLanguage(lang); }
+    ~LanguageGuard() { atrium::SetLanguage(L"auto"); }
+    LanguageGuard(const LanguageGuard&) = delete;
+    LanguageGuard& operator=(const LanguageGuard&) = delete;
+};
 
-void Check(bool ok, const char* msg)
-{
-    if (!ok) {
-        std::cerr << "FAIL: " << msg << '\n';
-        ++g_failures;
-    }
-}
-
-} // namespace
-
-int main()
+TEST(SearchQueryTest, PreparedQueryParityAndMatching)
 {
     using namespace atrium;
-    SetLanguage(L"en");
+    const LanguageGuard guard(L"en");
 
     const std::vector<CatalogApp> apps = {
         {L"微信", L"WeChat.exe", L"", L"C:\\Program Files\\Tencent\\WeChat\\WeChat.exe"},
@@ -35,11 +32,11 @@ int main()
     for (const auto& q : queries) {
         const AppCatalog::PreparedQuery pq = AppCatalog::PrepareQuery(q);
         for (const auto& app : apps)
-            Check(AppCatalog::MatchesPrepared(app, pq) == AppCatalog::Matches(app, q), "PreparedQuery matches original Matches()");
+            EXPECT_EQ(AppCatalog::MatchesPrepared(app, pq), AppCatalog::Matches(app, q)) << "PreparedQuery matches original Matches()";
     }
-    Check(AppCatalog::MatchesPrepared(apps[0], AppCatalog::PrepareQuery(L"wx")), "Chinese initials match works");
-    Check(AppCatalog::MatchesPrepared(apps[1], AppCatalog::PrepareQuery(L"calc")), "package tail match (>=3 chars) works");
-    Check(!AppCatalog::MatchesPrepared(apps[2], AppCatalog::PrepareQuery(L"ex")), "<3 char query does not match extension tail");
-
-    return g_failures ? 1 : 0;
+    EXPECT_TRUE(AppCatalog::MatchesPrepared(apps[0], AppCatalog::PrepareQuery(L"wx"))) << "Chinese initials match works";
+    EXPECT_TRUE(AppCatalog::MatchesPrepared(apps[1], AppCatalog::PrepareQuery(L"calc"))) << "package tail match (>=3 chars) works";
+    EXPECT_FALSE(AppCatalog::MatchesPrepared(apps[2], AppCatalog::PrepareQuery(L"ex"))) << "<3 char query does not match extension tail";
 }
+
+} // namespace

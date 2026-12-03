@@ -360,6 +360,11 @@ private:
                 Log(L"listener: WPN store watch restored");
         }
         const ULONGLONG fallbackMs = !watcher_.Active() ? kWpnNoWatchPollMs : (hasActiveToast_ ? kWpnRecentFallbackMs : kWpnIdleFallbackMs);
+        const ULONGLONG backoffMs = WpnFailureBackoffMs(failures_), sinceRead = nowTick - lastPollAt_;
+        if (sinceRead < backoffMs) {
+            WaitStep(DWORD(backoffMs - sinceRead));
+            return;
+        }
         const bool dueFallback = first_ || (nowTick - lastPollAt_ >= fallbackMs);
         const bool dueDir = dirState_.hasPendingDirPoll && nowTick >= dirState_.pendingPollAt;
         if (dueFallback || dueDir) {
@@ -396,12 +401,14 @@ private:
         try {
             const PollOutcome outcome = PollOnce(listener_, notify_, msg_, seen_, first_, always_.load(std::memory_order_relaxed), recentForeground_, posted_);
             first_ = false;
+            failures_ = 0;
             hasActiveToast_ = outcome.hasActiveToast;
             const ULONGLONG afterPoll = GetTickCount64();
             lastPollAt_ = afterPoll;
             suppressDirUntil_ = NextWpnSuppressUntil(afterPoll, suppressDirUntil_, triggeredByDir && !wasRescan, outcome.changed, noOpStreak_);
         } catch (const winrt::hresult_error& e) {
-            Log(L"listener: read failed 0x%08X", unsigned(e.code()));
+            if (ShouldLogWpnFailure(++failures_))
+                Log(L"listener: read failed 0x%08X (%d in a row)", unsigned(e.code()), failures_);
             lastPollAt_ = GetTickCount64();
             RecheckAccessAfterFailure();
         }
@@ -455,6 +462,7 @@ private:
     WpnPendingDirState dirState_;
     int posted_ = 0;
     int noOpStreak_ = 0;
+    int failures_ = 0; // reads failed in a row: the next waits WpnFailureBackoffMs
     ULONGLONG lastPollAt_ = 0;
     ULONGLONG suppressDirUntil_ = 0;
     ULONGLONG lastAccessCheckAt_ = GetTickCount64();

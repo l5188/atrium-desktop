@@ -163,4 +163,64 @@ inline bool IsHoverPopupStyle(LONG_PTR style, LONG_PTR exStyle, bool nativeMenu,
         return false;
     return nativeMenu || (style & WS_POPUP) != 0 || (exStyle & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST)) != 0 || (style & WS_CAPTION) != WS_CAPTION;
 }
+
+struct OverflowButtonCandidate {
+    bool isAnchor = false;           // AutomationId == "NotifyItemIcon"
+    bool isSystemTrayNormal = false; // AutomationId == "SystemTrayIcon" && ClassName == "SystemTray.NormalButton"
+    bool hasChevronAncestor = false; // RawView ancestor ClassName/AutomationId contains "Chevron" (e.g. SystemTray.ChevronIconView)
+};
+
+enum class OverflowChevronReason {
+    None,
+    ChevronAncestor,
+    BeforeAnchor,
+    FirstWithoutAnchor,
+};
+
+struct OverflowChevronSelection {
+    int index = -1;
+    OverflowChevronReason reason = OverflowChevronReason::None;
+    bool anchor = false;
+    int before = 0;
+    int after = 0;
+    int chevronMatches = 0;
+};
+
+inline OverflowChevronSelection SelectOverflowChevron(const std::vector<OverflowButtonCandidate>& buttons, bool hasOverflowWindow)
+{
+    OverflowChevronSelection out;
+    int firstBeforeIndex = -1;
+    int chevronAncestorIndex = -1;
+    for (int i = 0; i < static_cast<int>(buttons.size()); ++i) {
+        const OverflowButtonCandidate& b = buttons[static_cast<size_t>(i)];
+        if (b.isAnchor)
+            out.anchor = true;
+        if (!b.isSystemTrayNormal)
+            continue;
+        if (b.hasChevronAncestor) {
+            ++out.chevronMatches;
+            chevronAncestorIndex = i;
+        }
+        if (!out.anchor) {
+            if (firstBeforeIndex < 0)
+                firstBeforeIndex = i;
+            ++out.before;
+        } else {
+            ++out.after;
+        }
+    }
+    if (out.chevronMatches == 1) {
+        out.index = chevronAncestorIndex;
+        out.reason = OverflowChevronReason::ChevronAncestor;
+    } else if (out.chevronMatches > 1) {
+        return out; // ambiguous multiple chevrons: fail closed
+    } else if (out.anchor && out.before == 1) {
+        out.index = firstBeforeIndex;
+        out.reason = OverflowChevronReason::BeforeAnchor;
+    } else if (!out.anchor && out.before >= 1 && hasOverflowWindow) {
+        out.index = firstBeforeIndex;
+        out.reason = OverflowChevronReason::FirstWithoutAnchor;
+    }
+    return out;
+}
 } // namespace atrium::tray

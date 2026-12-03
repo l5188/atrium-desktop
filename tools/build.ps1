@@ -10,15 +10,18 @@
     dist/Atrium/Settings/Atrium.Settings.exe (+ runtime)
   -Zip also writes dist/Atrium-<version>-win-x64.zip; -Tests also builds the native tests (ctest).
   -Ninja builds the native core with Ninja (exporting compile_commands.json).
+  -NoPackage builds only the native targets and skips settings publish and dist/ packaging.
 #>
 param(
     [string]$Configuration = "Release",
     [switch]$Zip,
     [switch]$Development,
     [switch]$Tests,
-    [switch]$Ninja
+    [switch]$Ninja,
+    [switch]$NoPackage
 )
 $ErrorActionPreference = "Stop"
+if ($Zip -and $NoPackage) { throw 'build: -Zip cannot be combined with -NoPackage' }
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root $(if ($Development) { "dist/Development/Atrium" } else { "dist/Atrium" })
 $buildDirectory = if ($Development) { 'native/build/development' } else { 'native/build/win-x64' }
@@ -68,6 +71,11 @@ try {
         if ($LASTEXITCODE) { throw "cmake configure failed" }
         cmake --build $buildDirectory --config $Configuration
         if ($LASTEXITCODE) { throw "native build failed" }
+    }
+
+    if ($NoPackage) {
+        Write-Host "native build ready: $buildDirectory"
+        return
     }
 
     if (Test-Path $dist) {

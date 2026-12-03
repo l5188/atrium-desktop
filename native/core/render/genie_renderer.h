@@ -162,7 +162,8 @@ public:
     GenieRenderer& operator=(const GenieRenderer&) = delete;
 
     RenderResult Render(const GenieSceneSnapshot& scene, double nowMs, const FrameNotifyFn& onFramePresented, std::span<const RECT> extraCutouts = {});
-    bool DrawIntoTarget(const GenieSceneSnapshot& scene, double nowMs, ID3D11RenderTargetView* targetRtv, const RECT& targetBounds, bool& deviceLost);
+    bool DrawIntoTarget(const GenieSceneSnapshot& scene, double nowMs, ID3D11RenderTargetView* targetRtv, const RECT& targetBounds, bool& deviceLost,
+                        std::span<const RECT> cutouts = {});
     void ReleaseSurfaceResources();
 
 private:

@@ -1,0 +1,243 @@
+using System.Collections.ObjectModel;
+using Microsoft.UI;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
+
+namespace Atrium.Settings;
+
+// An app kept on the menu bar (menuBarApps): its icon and name, and a button that takes it off.
+public sealed partial class MenuBarAppVm : AppRowVm
+{
+    private readonly MainWindow _owner;
+
+    internal MenuBarAppVm(MainWindow owner, PinnedApp app)
+    {
+        _owner = owner;
+        App = app;
+        Title = app.Name.Length > 0 ? app.Name : System.IO.Path.GetFileNameWithoutExtension(app.Path);
+        IconSource = app.Path.Length > 0 ? app.Path : @"shell:AppsFolder\" + app.Aumid;
+        RemoveName = Loc.F("Remove {0}", Title);
+    }
+
+    internal PinnedApp App { get; }
+    public string RemoveName { get; }
+    public void Remove() => _owner.RemoveMenuBarApp(this);
+}
+
+// The menu bar's page (native/core/ui/menu_bar.h): on, its look (menuBarStyle) and its right-hand
+// entries (menuBarItems), with a strip over a wallpaper that shows them as they will look.
+public sealed partial class MainWindow
+{
+    private readonly ObservableCollection<MenuBarAppVm> _menuBarApps = [];
+    private static readonly string[] MenuBarLeftButtons = ["settings", "files"]; // after Atrium, at the left
+
+    // The page's and the inspector's controls are the user controls'; their events come here.
+    private void InitMenuBarPage()
+    {
+        MainMenuBar.AddAppsButton.Click += OnAddMenuBarApps;
+        MainMenuBar.MenuBarAppList.ItemsSource = _menuBarApps;
+        SideMenuBar.MenuBarSwitch.Toggled += OnMenuBarToggled;
+        foreach (var style in new[] { SideMenuBar.MenuBarLight, SideMenuBar.MenuBarDark, SideMenuBar.MenuBarTransparent })
+            style.Checked += OnMenuBarStyleChecked;
+        foreach (var tile in SideMenuBar.MenuBarItemTiles.Children.OfType<ToggleTile>())
+            tile.Toggled += OnMenuBarItemToggled;
+    }
+
+    private void LoadMenuBarPage()
+    {
+        if (!_menuBarApps.Select(vm => vm.App).SequenceEqual(CurrentSettings.MenuBarApps))
+        {
+            _menuBarApps.Clear();
+            foreach (var app in CurrentSettings.MenuBarApps)
+            {
+                var vm = new MenuBarAppVm(this, app);
+                _menuBarApps.Add(vm);
+                _ = LoadMenuBarIconAsync(vm);
+            }
+        }
+        RefreshMenuBarApps();
+        SideMenuBar.MenuBarSwitch.IsOn = CurrentSettings.MenuBar;
+        (CurrentSettings.MenuBarStyle switch
+        {
+            "dark" => SideMenuBar.MenuBarDark,
+            "transparent" => SideMenuBar.MenuBarTransparent,
+            _ => SideMenuBar.MenuBarLight,
+        }).IsChecked = true;
+        foreach (var child in SideMenuBar.MenuBarItemTiles.Children)
+            if (child is ToggleTile { Tag: string id } tile) tile.IsOn = CurrentSettings.MenuBarItems.Contains(id);
+        RefreshMenuBarPreview();
+    }
+
+    private async Task LoadMenuBarIconAsync(MenuBarAppVm vm)
+    {
+        await LoadRowIconAsync(vm);
+        RefreshMenuBarPreview(); // the strip shows it too
+    }
+
+    private void RefreshMenuBarApps()
+    {
+        bool empty = _menuBarApps.Count == 0;
+        MainMenuBar.MenuBarAppsEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        MainMenuBar.MenuBarAppList.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void SyncMenuBarApps()
+    {
+        CurrentSettings.MenuBarApps = [.. _menuBarApps.Select(vm => vm.App)];
+        RefreshMenuBarApps();
+        RefreshMenuBarPreview();
+        Changed();
+    }
+
+    internal void RemoveMenuBarApp(MenuBarAppVm vm)
+    {
+        if (_menuBarApps.Remove(vm)) SyncMenuBarApps();
+    }
+
+    // Chosen in Launchpad, as apps are chosen for its categories; each once, at most MaxMenuBarApps.
+    private async void OnAddMenuBarApps(object sender, RoutedEventArgs e)
+    {
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        List<PickedApp>? picked;
+        try { picked = await _client.PickAppsAsync("menubar"); }
+        finally { button.IsEnabled = true; }
+        bool added = false;
+        foreach (var app in picked ?? [])
+        {
+            if (_menuBarApps.Count >= BarSettings.MaxMenuBarApps) break;
+            var pin = app.Pin;
+            if (_menuBarApps.Any(vm => vm.App == pin)) continue;
+            var vm = new MenuBarAppVm(this, pin);
+            _menuBarApps.Add(vm);
+            _ = LoadMenuBarIconAsync(vm);
+            added = true;
+        }
+        if (added) SyncMenuBarApps();
+    }
+
+    private void OnMenuBarToggled(object s, RoutedEventArgs e) => Set(x => x.MenuBar = SideMenuBar.MenuBarSwitch.IsOn);
+
+    private void OnMenuBarStyleChecked(object s, RoutedEventArgs e)
+    {
+        if (s is RadioButton { Tag: string t }) Set(x => x.MenuBarStyle = t);
+        RefreshMenuBarPreview();
+    }
+
+    // On: the entry joins at its own place (the order is the menu bar's, not the order of the clicks).
+    private void OnMenuBarItemToggled(object s, RoutedEventArgs e)
+    {
+        if (s is not ToggleTile { Tag: string id } tile) return;
+        Set(x =>
+        {
+            var shown = new HashSet<string>(x.MenuBarItems);
+            if (tile.IsOn) shown.Add(id); else shown.Remove(id);
+            x.MenuBarItems = [.. BarSettings.MenuBarItemIds.Where(shown.Contains)];
+        });
+        RefreshMenuBarPreview();
+    }
+
+    private static string MenuBarGlyph(string id) => id switch
+    {
+        "bluetooth" => "\uE702",
+        "search" => "\uE721",
+        _ => "",
+    };
+
+    private void RefreshMenuBarPreview()
+    {
+        if (ContinuousCorners.Original(MainMenuBar.MenuBarStage) is not ImageBrush) MainMenuBar.MenuBarStage.Background = PhotoBrush();
+        string style = CurrentSettings.MenuBarStyle;
+        var ink = style == "light" ? Color.FromArgb(220, 0, 0, 0) : Color.FromArgb(240, 255, 255, 255);
+        MainMenuBar.MenuBarPreviewStrip.Background = new SolidColorBrush(style switch
+        {
+            "light" => Color.FromArgb(0xB8, 0xF0, 0xF0, 0xF0),
+            "dark" => Color.FromArgb(0x99, 0x20, 0x1E, 0x1E),
+            _ => Colors.Transparent,
+        });
+        var brush = new SolidColorBrush(ink);
+        TextBlock Label(string text) => new() { Text = text, FontSize = 13, Foreground = brush, VerticalAlignment = VerticalAlignment.Center };
+        MainMenuBar.MenuBarPreviewLeft.Children.Clear();
+        if (CurrentSettings.MenuBarItems.Contains("atrium"))
+        {
+            var atrium = Label("Atrium");
+            atrium.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            MainMenuBar.MenuBarPreviewLeft.Children.Add(atrium);
+        }
+        foreach (string id in MenuBarLeftButtons.Where(CurrentSettings.MenuBarItems.Contains))
+            MainMenuBar.MenuBarPreviewLeft.Children.Add(Label(Loc.T(id == "settings" ? "Settings" : "Files")));
+        MainMenuBar.MenuBarPreviewRight.Children.Clear();
+        foreach (var vm in _menuBarApps) // the kept apps, left of the entries
+            MainMenuBar.MenuBarPreviewRight.Children.Add(new Image { Source = vm.Icon, Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center });
+        // The entries drawn as the menu bar draws them (MenuBar::PaintEntry), at its sizes.
+        foreach (string id in CurrentSettings.MenuBarItems.Where(id => id is not ("atrium" or "settings" or "files")))
+            MainMenuBar.MenuBarPreviewRight.Children.Add(MenuBarEntry(id, ink, Label));
+    }
+
+    private static FrameworkElement MenuBarEntry(string id, Color ink, Func<string, TextBlock> label)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        switch (id)
+        {
+            case "ime": return label("中");
+            case "clock": return label(DateTime.Now.ToString(Loc.English ? "ddd MMM d  h:mm tt" : "M月d日 ddd  HH:mm"));
+            case "weather":
+                row.Children.Add(SunGlyph(16, ink));
+                row.Children.Add(label("23°"));
+                return row;
+            case "battery":
+                var (fill, charging, _) = BarFace.Battery();
+                var percent = label($"{(int)Math.Round(fill * 100)}%");
+                percent.FontSize = 12;
+                percent.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
+                var battery = new BatteryGlyph { VerticalAlignment = VerticalAlignment.Center };
+                battery.Update(24, ink, (int)Math.Round(fill * 100), charging);
+                row.Children.Add(percent);
+                row.Children.Add(battery);
+                return row;
+            case "network":
+                var fan = new WifiFan { Width = 16, Height = 12, VerticalAlignment = VerticalAlignment.Center };
+                fan.Update(8, 6, 10, 3, ink, StatusGlyph.Fade(ink, 0.28));
+                return fan;
+            case "control": return new ControlGlyph(14, ink) { VerticalAlignment = VerticalAlignment.Center };
+            default:
+                return new FontIcon
+                {
+                    Glyph = MenuBarGlyph(id),
+                    FontSize = 14,
+                    Foreground = new SolidColorBrush(ink),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+        }
+    }
+
+    // The weather's sun in the ink (PaintWeatherSymbol over the menu bar): a disc and eight rays, `s` wide.
+    private static Canvas SunGlyph(double s, Color ink)
+    {
+        var sun = new Canvas { Width = s, Height = s, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        var brush = new SolidColorBrush(StatusGlyph.Fade(ink, 0.72));
+        double c = s / 2, r = 0.2 * s;
+        var disc = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 2 * r, Height = 2 * r, Fill = brush };
+        Canvas.SetLeft(disc, c - r);
+        Canvas.SetTop(disc, c - r);
+        sun.Children.Add(disc);
+        for (int i = 0; i < 8; i++)
+        {
+            double a = i * Math.PI / 4;
+            sun.Children.Add(new Microsoft.UI.Xaml.Shapes.Line
+            {
+                X1 = c + Math.Cos(a) * 0.31 * s,
+                Y1 = c + Math.Sin(a) * 0.31 * s,
+                X2 = c + Math.Cos(a) * 0.43 * s,
+                Y2 = c + Math.Sin(a) * 0.43 * s,
+                Stroke = brush,
+                StrokeThickness = Math.Max(1, 0.075 * s),
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+            });
+        }
+        return sun;
+    }
+}

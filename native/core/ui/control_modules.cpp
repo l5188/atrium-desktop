@@ -7,7 +7,6 @@
 #include "localization.h"
 #include "log.h"
 #include "shell/quick_toggles.h"
-#include "shell/shell_launch.h"
 #include "shell/system_chrome.h"
 #include "ui/control_layout.h"
 
@@ -20,19 +19,8 @@ namespace {
 using control::kGap;
 using control::kModuleH;
 using control::kPad;
-using control::kRowH;
 using control::kTopH;
 using control::kW;
-
-void OpenControlUri(const wchar_t* uri)
-{
-    LaunchRequest req;
-    req.target = uri;
-    req.verb = L"open";
-    req.kind = LaunchTargetKind::Uri;
-    req.privilege = LaunchPrivilege::ShellDefault;
-    ShellLaunchAsync(std::move(req));
-}
 
 struct ModuleSpec {
     const wchar_t* id;
@@ -89,26 +77,6 @@ std::wstring ModuleStateText(bool stage, bool wide, bool stageOn, bool stageRigh
 }
 
 } // namespace
-
-std::wstring WifiTileSubtitle(const SystemStatus& status, bool radiosRead, bool wifiPresent, bool wifiOn, bool privateMode)
-{
-    bool hasWired = status.links.empty() && status.connected && !status.wifi;
-    bool hasWifi = status.links.empty() && status.connected && status.wifi;
-    std::wstring wifiName = hasWifi ? status.network : L"";
-    for (const auto& l : status.links) {
-        if (l.kind == NetworkLink::Kind::Wifi) {
-            hasWifi = true;
-            wifiName = wifiName.empty() ? (l.network.empty() ? l.alias : l.network) : wifiName;
-        } else
-            hasWired = true;
-    }
-    if (radiosRead && (!wifiPresent || !wifiOn))
-        return Tr(!wifiPresent ? (hasWired ? L"Ethernet" : L"No Wi-Fi adapter") : (hasWired ? L"Off · Ethernet" : L"Off"));
-    std::wstring wifiLabel = privateMode ? std::wstring(Tr(L"Connected")) : std::move(wifiName);
-    if (hasWired && hasWifi)
-        return TrFormat(L"Ethernet · %s", wifiLabel.c_str());
-    return hasWifi ? wifiLabel : Tr(hasWired ? L"Ethernet" : L"Not connected");
-}
 
 void ControlCenter::SetDoNotDisturb(bool on)
 {
@@ -243,13 +211,13 @@ void ControlCenter::FlipModule(const std::wstring& id)
         if (!switched)
             Log(L"control: %s could not be switched %s", id.c_str(), want ? L"on" : L"off");
         if (id == L"airplane" && !switched)
-            OpenControlUri(L"ms-settings:network-airplanemode");
+            OpenUri(L"ms-settings:network-airplanemode");
         std::optional<bool> now = ReadSwitch(id);
         // Plugged in, Windows keeps energy saver to its own switch (the threshold only counts on battery):
         // the threshold goes back and its settings page opens instead.
         if (id == L"energysaver" && want && now == false) {
             SetEnergySaver(false);
-            OpenControlUri(L"ms-settings:batterysaver");
+            OpenUri(L"ms-settings:batterysaver");
         }
         PostResult(WM_CC_MODULES, [&] {
             if (!moduleSlot_)
@@ -281,108 +249,6 @@ void ControlCenter::TakeModules()
     }
     if (surface_.Visible())
         surface_.Invalidate();
-}
-
-bool ControlCenter::ActivateSubpage(const std::wstring& id)
-{
-    if (id.starts_with(L"disp:")) {
-        size_t i = size_t(std::stoul(id.substr(5)));
-        if (i < displays_.size() && connecting_.empty() && displays_[i].id != projecting_) {
-            connecting_ = displays_[i].id;
-            CastOp(connecting_);
-            surface_.Invalidate();
-        }
-        return true;
-    }
-    if (id == L"castoff") {
-        CastOp({});
-        return true;
-    }
-    if (id.starts_with(L"mode:")) {
-        const ProjectionMode modes[4] = {ProjectionMode::Internal, ProjectionMode::Clone, ProjectionMode::Extend, ProjectionMode::External};
-        ProjectionMode m = modes[std::clamp(int(std::stoul(id.substr(5))), 0, 3)];
-        Close();
-        fastWorker_.Post(L"sm", [m] { SetProjectionMode(m); });
-        return true;
-    }
-    if (id.starts_with(L"out:")) {
-        size_t i = size_t(std::stoul(id.substr(4)));
-        if (i < outputs_.size() && !outputs_[i].isDefault) {
-            for (size_t k = 0; k < outputs_.size(); ++k)
-                outputs_[k].isDefault = k == i;
-            outputIntent_ = outputs_[i].id;
-            ++audioGen_;
-            WriteOutput();
-            surface_.Invalidate();
-        }
-        return true;
-    }
-    if (id.starts_with(L"amute:")) {
-        size_t i = size_t(std::stoul(id.substr(6)));
-        if (i < apps_.size()) {
-            apps_[i].muted = !apps_[i].muted;
-            ++audioGen_;
-            fastWorker_.Post(L"am:" + apps_[i].key, [key = apps_[i].key, m = apps_[i].muted] { SetAppMute(key, m); });
-            surface_.Invalidate();
-        }
-        return true;
-    }
-    if (id == L"locsettings") {
-        Close();
-        OpenControlUri(L"ms-settings:privacy-location");
-        return true;
-    }
-    if (id.starts_with(L"disconnect:")) {
-        size_t i = size_t(std::stoul(id.substr(11)));
-        if (i < networks_.size() && networks_[i].connected)
-            WifiOp(networks_[i], false, 1500);
-        return true;
-    }
-    if (id.starts_with(L"net:")) {
-        size_t i = size_t(std::stoul(id.substr(4)));
-        if (i >= networks_.size() || networks_[i].connected)
-            return true;
-        WifiNetwork n = networks_[i];
-        if (n.profile.empty()) {
-            Close();
-            OpenControlUri(L"ms-availablenetworks:");
-        } else {
-            WifiOp(n, true, 4000);
-            scanning_ = true;
-            surface_.Invalidate();
-        }
-        return true;
-    }
-    return false;
-}
-
-void ControlCenter::PaintWifiLocationPrompt(Canvas& c, const Theme& t, float w, float& y)
-{
-    c.Text(Tr(L"Location access is needed to list Wi-Fi networks"), D2D1::RectF(kPad, y, w - kPad, y + kRowH), 12.5f, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 1,
-           true);
-    y += kRowH;
-    const D2D1_RECT_F row = D2D1::RectF(kPad - 4, y + 2, w - kPad + 4, y + kRowH - 2);
-    if (float hv = Hover(c, L"locsettings", hover_ == L"locsettings"); hv > 0.001f)
-        c.Fill(row, (row.bottom - row.top) / 2, Alpha(pressed_ == L"locsettings" ? t.press : t.hover, hv));
-    c.Text(Tr(L"Open location settings"), D2D1::RectF(row.left + 12, row.top, row.right - 12, row.bottom), 13, t.accent, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
-    hits_.push_back({row, L"locsettings"});
-    y += kRowH;
-}
-
-void ControlCenter::PaintWifiEmpty(Canvas& c, const Theme& t, float w, float& y)
-{
-    auto message = [&](const wchar_t* text) {
-        c.Text(text, D2D1::RectF(kPad, y, w - kPad, y + kRowH), 13, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 1);
-        y += kRowH;
-    };
-    if (radiosRead_ && !radios_.wifiOn)
-        message(Tr(L"Wi-Fi is off"));
-    else if (!scanned_)
-        message(Tr(L"Searching for networks…"));
-    else if (wifiStatus_ == WifiListStatus::AccessDenied)
-        PaintWifiLocationPrompt(c, t, w, y);
-    else
-        message(Tr(wifiStatus_ == WifiListStatus::Error ? L"Could not read Wi-Fi networks" : L"No Wi-Fi networks found"));
 }
 
 } // namespace atrium

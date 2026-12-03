@@ -1,5 +1,4 @@
 #include "bar.h"
-#include "bar_entries.h"
 #include "localization.h"
 #include "ui/surface.h"
 

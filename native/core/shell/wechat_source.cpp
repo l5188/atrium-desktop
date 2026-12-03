@@ -1,4 +1,5 @@
 #include "shell/wechat_source.h"
+#include "shell/wechat_db.h"
 
 #include "localization.h"
 
@@ -151,17 +152,6 @@ bool IsWeChatPid(const std::vector<std::pair<DWORD, std::wstring>>& procs, DWORD
     return pid != 0 && std::ranges::any_of(procs, [pid](const auto& p) { return p.first == pid; });
 }
 
-} // namespace
-
-namespace detail {
-
-WeChatBusyState QueryWeChatBusyStateForPid(DWORD pid)
-{
-    if (!pid)
-        return WeChatBusyState::None;
-    return QueryWeChatBusyState({{pid, {}}});
-}
-
 WeChatBusyState QueryWeChatBusyState(const std::vector<std::pair<DWORD, std::wstring>>& procs)
 {
     struct Ctx {
@@ -196,7 +186,14 @@ WeChatBusyState QueryWeChatBusyState(const std::vector<std::pair<DWORD, std::wst
     return WeChatBusyState::None;
 }
 
-bool ShouldReadWeChatWindow(HWND h, DWORD pid, bool* hung)
+WeChatBusyState QueryWeChatBusyStateForPid(DWORD pid)
+{
+    if (!pid)
+        return WeChatBusyState::None;
+    return QueryWeChatBusyState({{pid, {}}});
+}
+
+bool ShouldReadWeChatWindow(HWND h, DWORD pid, bool* hung = nullptr)
 {
     if (WindowPid(h) != pid || GetWindow(h, GW_OWNER) != nullptr)
         return false;
@@ -245,7 +242,102 @@ void DiscoverWeChatProcesses(std::vector<std::pair<DWORD, std::wstring>>& procs)
         CloseHandle(snap);
 }
 
-} // namespace detail
+enum OpenLogBit : uint32_t {
+    LogInvoke = 1u << 0,
+    LogSelect = 1u << 1,
+    LogLegacy = 1u << 2,
+    LogDialog = 1u << 3,
+    LogHung = 1u << 4,
+    LogTimeout = 1u << 5,
+    LogNotFound = 1u << 6,
+    LogNoPattern = 1u << 7,
+};
+
+void LogOpenOnce(uint32_t& mask, OpenLogBit bit, const wchar_t* message)
+{
+    if ((mask & bit) == 0) {
+        mask |= bit;
+        Log(L"%s", message);
+    }
+}
+
+bool IsVisibleNonIconic(HWND h) { return h && IsWindowVisible(h) && !IsIconic(h); }
+
+std::vector<HWND> VisibleWeChatWindows(const std::vector<std::pair<DWORD, std::wstring>>& procs, const std::map<DWORD, HWND>& lastMainByPid, DWORD targetPid,
+                                       bool& anyHung)
+{
+    std::vector<HWND> out;
+    auto append = [&](HWND h) {
+        if (IsVisibleNonIconic(h) && std::ranges::find(out, h) == out.end())
+            out.push_back(h);
+    };
+    if (targetPid != 0) {
+        if (auto it = lastMainByPid.find(targetPid); it != lastMainByPid.end() && ShouldReadWeChatWindow(it->second, targetPid, &anyHung))
+            append(it->second);
+        for (HWND h : WeChatWindows(targetPid, anyHung))
+            append(h);
+        return out;
+    }
+    for (const auto& [pid, last] : lastMainByPid) {
+        if (IsWeChatPid(procs, pid) && ShouldReadWeChatWindow(last, pid, &anyHung))
+            append(last);
+    }
+    for (const auto& [pid, program] : procs)
+        for (HWND h : WeChatWindows(pid, anyHung))
+            append(h);
+    return out;
+}
+
+bool ActivateChatCell(IUIAutomationElement* e, uint32_t& loggedMask)
+{
+    winrt::com_ptr<IUIAutomationInvokePattern> invoke;
+    if (SUCCEEDED(e->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(invoke.put()))) && invoke && SUCCEEDED(invoke->Invoke())) {
+        LogOpenOnce(loggedMask, LogInvoke, L"wechat: open chat via InvokePattern");
+        return true;
+    }
+    winrt::com_ptr<IUIAutomationSelectionItemPattern> select;
+    if (SUCCEEDED(e->GetCurrentPatternAs(UIA_SelectionItemPatternId, IID_PPV_ARGS(select.put()))) && select && SUCCEEDED(select->Select())) {
+        LogOpenOnce(loggedMask, LogSelect, L"wechat: open chat via SelectionItemPattern");
+        return true;
+    }
+    winrt::com_ptr<IUIAutomationLegacyIAccessiblePattern> legacy;
+    if (SUCCEEDED(e->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId, IID_PPV_ARGS(legacy.put()))) && legacy && SUCCEEDED(legacy->DoDefaultAction())) {
+        LogOpenOnce(loggedMask, LogLegacy, L"wechat: open chat via LegacyIAccessible");
+        return true;
+    }
+    LogOpenOnce(loggedMask, LogNoPattern, L"wechat: open chat failed (no supported UIA pattern)");
+    return false;
+}
+
+enum class OpenAttempt { Retry, NotFound, Done };
+
+OpenAttempt TryOpenChatInWindow(IUIAutomation* uia, IUIAutomationCondition* cells, HWND target, const std::wstring& chat, uint32_t& loggedMask)
+{
+    winrt::com_ptr<IUIAutomationElement> root;
+    winrt::com_ptr<IUIAutomationElementArray> all;
+    if (FAILED(uia->ElementFromHandle(target, root.put())) || !root || FAILED(root->FindAll(TreeScope_Descendants, cells, all.put())) || !all)
+        return OpenAttempt::Retry;
+    int n = 0;
+    all->get_Length(&n);
+    if (n == 0)
+        return OpenAttempt::Retry;
+    for (int i = 0; i < n; ++i) {
+        winrt::com_ptr<IUIAutomationElement> e;
+        all->GetElement(i, e.put());
+        if (!e)
+            continue;
+        BSTR name = nullptr;
+        const bool matched = SUCCEEDED(e->get_CurrentName(&name)) && name && MatchesWeChatCellName(name, chat);
+        SysFreeString(name);
+        if (matched) {
+            ActivateChatCell(e.get(), loggedMask);
+            return OpenAttempt::Done;
+        }
+    }
+    return OpenAttempt::NotFound;
+}
+
+} // namespace
 
 std::vector<Notice> DiffWeChatRows(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool baseline, bool blockOfficial,
                                    std::map<std::wstring, WeChatChatState>& states, bool allowOpenSummary)
@@ -262,7 +354,9 @@ std::vector<Notice> DiffWeChatRows(const std::vector<std::pair<std::wstring, WeC
         const bool countRose = seenBefore ? r.unread > oldUnread : (r.unread > 0 && i < 3);
         const bool summaryChanged = seenBefore && !r.summary.empty() && r.summary != old->second.summary;
         const bool saturatedRose = summaryChanged && r.unread >= 99 && oldUnread >= 99;
-        // An open chat in an unfocused WeChat window keeps unread == 0 while its preview updates.
+        // An open chat in an unfocused WeChat window keeps unread == 0 while its preview updates. Only
+        // as WeChat flashes for it (allowOpenSummary): a message of one's own, sent from the phone,
+        // changes the preview the same way, without a flash (#293).
         const bool openSummaryRose = allowOpenSummary && summaryChanged && oldUnread == 0 && r.unread == 0;
         const bool rose = baseline && !suppressed && (countRose || saturatedRose || openSummaryRose);
         // Not gated on baseline: WeChat in front clears it, and reading happens there (#79).
@@ -379,10 +473,10 @@ bool ReadLiveWindow(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAutoma
 bool ReadLiveWindowsForPid(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAutomationCacheRequest* cache, DWORD pid,
                            std::vector<std::pair<std::wstring, WeChatRow>>& rows, std::vector<HeldRow>& held, HWND& lastMainHwnd, bool& anyHung)
 {
-    if (lastMainHwnd && WindowPid(lastMainHwnd) == pid && detail::ShouldReadWeChatWindow(lastMainHwnd, pid, &anyHung) &&
+    if (lastMainHwnd && WindowPid(lastMainHwnd) == pid && ShouldReadWeChatWindow(lastMainHwnd, pid, &anyHung) &&
         ReadLiveWindow(uia, cells, cache, lastMainHwnd, rows, held, lastMainHwnd))
         return true;
-    for (HWND h : detail::WeChatWindows(pid, anyHung))
+    for (HWND h : WeChatWindows(pid, anyHung))
         if (h != lastMainHwnd && ReadLiveWindow(uia, cells, cache, h, rows, held, lastMainHwnd))
             return true;
     return false;
@@ -592,81 +686,9 @@ WeChatThrottleOutput EvaluateWeChatThrottle(const WeChatThrottleInput& in)
 
 namespace {
 
-struct WeChatInstance {
-    std::wstring exe;
-    HWND lastMainHwnd = nullptr;
-    std::vector<HeldRow> held;
-    std::map<std::wstring, WeChatChatState> states;
-    bool baseline = false;
-    bool reading = false;
-    bool pendingForegroundSync = false;
-    int state = -1; // 0 absent, 1 no list, 2 live, 3 held
-    int unread = 0;
-    ULONGLONG busyUntilTick = 0;
-    ULONGLONG lastRead = 0;
-    ULONGLONG followUpTick = 0;
-    bool sampledWhileBusy = false;
-    WeChatBusyState prevBusy = WeChatBusyState::None;
-};
-
-void PollWeChatInstance(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAutomationCacheRequest* cache, DWORD pid, WeChatInstance& inst,
-                        bool blockOfficial, bool postCards, HWND notify, UINT msg, ULONGLONG tick, bool flashWake, bool& requeueWake, DWORD& nextWaitMs)
-{
-    const WeChatBusyState busy = detail::QueryWeChatBusyStateForPid(pid);
-    const bool breakCooldown = ShouldBreakWeChatCooldown(inst.prevBusy, busy);
-    inst.prevBusy = busy;
-    if (busy == WeChatBusyState::ForegroundShown)
-        inst.pendingForegroundSync = true;
-    const WeChatThrottleInput input{busy,      !inst.held.empty(), inst.unread,  tick, inst.lastRead, inst.busyUntilTick, inst.sampledWhileBusy,
-                                    flashWake, inst.followUpTick,  breakCooldown};
-    const WeChatThrottleOutput out = EvaluateWeChatThrottle(input);
-    inst.busyUntilTick = out.nextBusyUntilTick;
-    inst.sampledWhileBusy = out.nextSampledWhileBusy;
-    inst.followUpTick = out.nextFollowUpTick;
-    if (out.requeueFlashWake)
-        requeueWake = true;
-    if (out.waitMs) {
-        nextWaitMs = std::min(nextWaitMs, out.waitMs);
-        return;
-    }
-    inst.lastRead = tick;
-    std::vector<std::pair<std::wstring, WeChatRow>> rows;
-    bool anyHung = false;
-    bool found = ReadLiveWindowsForPid(uia, cells, cache, pid, rows, inst.held, inst.lastMainHwnd, anyHung);
-    bool fromHeld = false;
-    if (!found && !anyHung && !inst.held.empty()) {
-        found = fromHeld = ReadHeldRows(cache, inst.held, rows);
-        if (found && inst.state != 3)
-            Log(L"wechat: pid %lu window hidden, reading the %zu chats held from it", pid, inst.held.size());
-    }
-    if (!found && !anyHung) {
-        if (inst.state != 1)
-            Log(L"wechat: pid %lu chat list is not readable (open its window once)", pid);
-        inst.state = 1;
-        inst.reading = inst.baseline = inst.pendingForegroundSync = false;
-        if (inst.held.empty()) {
-            inst.states.clear();
-            inst.unread = 0;
-        }
-        return;
-    }
-    if (found) {
-        if (inst.state < 2 || (inst.state == 3 && !fromHeld))
-            Log(L"wechat: reading pid %lu chat list (%zu chats in view)", pid, rows.size());
-        inst.state = fromHeld ? 3 : 2;
-        inst.reading = true;
-        // In ForegroundShown suppress all alerts; on first ForegroundShown -> None read, sync open-chat
-        // summary silently while still delivering real unread 0 -> 1 messages arriving right after switching away.
-        const bool syncOnly = busy == WeChatBusyState::ForegroundShown;
-        UpdateUnread(rows, inst.baseline && !syncOnly, !inst.pendingForegroundSync, blockOfficial, postCards, pid, inst.exe, notify, msg, inst.states);
-        inst.unread = SumWeChatUnread(rows, blockOfficial);
-        inst.baseline = true;
-        if (busy != WeChatBusyState::ForegroundShown)
-            inst.pendingForegroundSync = false;
-    } else {
-        inst.reading = false;
-    }
-}
+// How recent WeChat's flash must be for an open chat's new preview to count as a message (#293): the
+// flash comes first, the list shows the message within a read or two.
+constexpr ULONGLONG kOpenSummaryFlashMs = 6000;
 
 winrt::com_ptr<IUIAutomation> CreateWeChatUia(const std::atomic<bool>& stop, HANDLE wake, winrt::com_ptr<IUIAutomationCondition>& cells,
                                               winrt::com_ptr<IUIAutomationCacheRequest>& cache)
@@ -687,20 +709,44 @@ winrt::com_ptr<IUIAutomation> CreateWeChatUia(const std::atomic<bool>& stop, HAN
 
 } // namespace
 
+struct WeChatSource::WeChatInstance {
+    DWORD pid = 0;
+    std::wstring exe;
+    HWND lastMainHwnd = nullptr;
+    std::vector<HeldRow> held;
+    std::map<std::wstring, WeChatChatState> states;
+    std::unique_ptr<WeChatDbReader> dbReader;
+    bool usingDb = false;
+    bool baseline = false;
+    bool reading = false;
+    bool pendingForegroundSync = false;
+    int state = -1; // 0 absent, 1 no list, 2 live, 3 held, 4 local database
+    int unread = 0;
+    ULONGLONG busyUntilTick = 0;
+    ULONGLONG lastRead = 0;
+    ULONGLONG followUpTick = 0;
+    bool sampledWhileBusy = false;
+    WeChatBusyState prevBusy = WeChatBusyState::None;
+};
+
 struct WeChatSource::LoopState {
     std::map<DWORD, WeChatInstance> instances;
     std::vector<std::pair<DWORD, std::wstring>> procs;
     std::map<DWORD, HWND> lastMainByPid;
+    IUIAutomationCacheRequest* cache = nullptr;
     ULONGLONG listed = 0;
+    ULONGLONG tick = 0;
     uint32_t openLoggedMask = 0;
     bool wasRunning = false;
+    bool flashWake = false;
+    bool recentFlash = false;
 
-    void RefreshProcesses(UiaWindowWake& windows, ULONGLONG tick)
+    void RefreshProcesses(UiaWindowWake& windows, ULONGLONG nowTick)
     {
         const bool hasReadable = std::ranges::any_of(instances, [](const auto& kv) { return kv.second.state >= 2; });
-        if (!listed || tick - listed >= 10000 || (!hasReadable && tick - listed >= 2000)) {
-            detail::DiscoverWeChatProcesses(procs);
-            listed = tick;
+        if (!listed || nowTick - listed >= 10000 || (!hasReadable && nowTick - listed >= 2000)) {
+            DiscoverWeChatProcesses(procs);
+            listed = nowTick;
             windows.SetProcesses(procs);
         }
         lastMainByPid.clear();
@@ -709,6 +755,184 @@ struct WeChatSource::LoopState {
                 lastMainByPid[pid] = inst.lastMainHwnd;
     }
 };
+
+bool MatchesWeChatCellName(const std::wstring& cellName, const std::wstring& chat) { return !chat.empty() && ParseWeChatRow(cellName).chat == chat; }
+
+void WeChatSource::OpenChat(const std::wstring& chat, DWORD pid)
+{
+    if (chat.empty() || stop_)
+        return;
+    {
+        std::scoped_lock lock(openMu_);
+        pendingOpenChat_ = chat;
+        pendingOpenPid_ = pid;
+    }
+    if (wake_)
+        SetEvent(wake_);
+}
+
+void WeChatSource::HandlePendingOpen(IUIAutomation* uia, IUIAutomationCondition* cells, LoopState& loop)
+{
+    std::wstring chat;
+    DWORD targetPid = 0;
+    {
+        std::scoped_lock lock(openMu_);
+        if (pendingOpenChat_.empty())
+            return;
+        chat = std::move(pendingOpenChat_);
+        targetPid = pendingOpenPid_;
+        pendingOpenChat_.clear();
+        pendingOpenPid_ = 0;
+    }
+    constexpr DWORD kOpenWaitMs = 1500;
+    const ULONGLONG deadline = GetTickCount64() + kOpenWaitMs;
+    while (!stop_) {
+        if (loop.procs.empty())
+            DiscoverWeChatProcesses(loop.procs);
+        if (!loop.procs.empty()) {
+            const WeChatBusyState busy = targetPid ? QueryWeChatBusyStateForPid(targetPid) : QueryWeChatBusyState(loop.procs);
+            if (busy == WeChatBusyState::Dialog) {
+                LogOpenOnce(loop.openLoggedMask, LogDialog, L"wechat: open chat skipped (modal dialog)");
+                return;
+            }
+            bool anyHung = false;
+            const std::vector<HWND> targets = VisibleWeChatWindows(loop.procs, loop.lastMainByPid, targetPid, anyHung);
+            if (anyHung) {
+                LogOpenOnce(loop.openLoggedMask, LogHung, L"wechat: open chat skipped (hung window)");
+                return;
+            }
+            bool anyNotFound = false;
+            for (HWND target : targets) {
+                const OpenAttempt attempt = TryOpenChatInWindow(uia, cells, target, chat, loop.openLoggedMask);
+                if (attempt == OpenAttempt::Done) {
+                    loop.lastMainByPid[WindowPid(target)] = target;
+                    return;
+                }
+                if (attempt == OpenAttempt::NotFound)
+                    anyNotFound = true;
+            }
+            if (anyNotFound) {
+                LogOpenOnce(loop.openLoggedMask, LogNotFound, L"wechat: open chat skipped (cell not in visible list)");
+                return;
+            }
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline)
+            break;
+        WaitForUiaWake(wake_, DWORD(std::min<ULONGLONG>(150, deadline - now)));
+    }
+    LogOpenOnce(loop.openLoggedMask, LogTimeout, L"wechat: open chat timed out waiting for visible window");
+}
+
+void WeChatSource::PublishInstanceRows(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy,
+                                       const std::vector<std::pair<std::wstring, WeChatRow>>& rows, int nextState)
+{
+    inst.state = nextState;
+    inst.reading = true;
+    // In ForegroundShown suppress all alerts; on first ForegroundShown -> None read, sync open-chat
+    // summary silently while still delivering real unread 0 -> 1 messages arriving right after switching away.
+    const bool syncOnly = busy == WeChatBusyState::ForegroundShown;
+    UpdateUnread(rows, inst.baseline && !syncOnly, !inst.pendingForegroundSync && loop.recentFlash, blockOfficial_, postCards_, inst.pid, inst.exe, notify_,
+                 msg_, inst.states);
+    inst.unread = SumWeChatUnread(rows, blockOfficial_);
+    inst.baseline = true;
+    if (busy != WeChatBusyState::ForegroundShown)
+        inst.pendingForegroundSync = false;
+}
+
+bool WeChatSource::PollInstanceDb(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy)
+{
+    if (!inst.dbReader)
+        inst.dbReader = std::make_unique<WeChatDbReader>();
+    std::vector<std::pair<std::wstring, WeChatRow>> rows;
+    if (inst.dbReader->Poll(inst.pid, loop.tick, rows) == WeChatDbReader::PollStatus::Ready) {
+        if (!inst.usingDb) {
+            inst.states.clear();
+            inst.held.clear();
+            inst.baseline = false;
+            inst.usingDb = true;
+        }
+        if (inst.state != 4)
+            Log(L"wechat: reading pid %lu local database (%zu sessions)", inst.pid, rows.size());
+        PublishInstanceRows(inst, loop, busy, rows, 4);
+        return true;
+    }
+    if (inst.usingDb) {
+        inst.usingDb = false;
+        inst.baseline = false;
+        inst.states.clear();
+        inst.reading = false;
+        inst.unread = 0;
+        inst.state = 1;
+    }
+    return false;
+}
+
+bool WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cells, WeChatInstance& inst, LoopState& loop, DWORD& nextWaitMs)
+{
+    const bool wantDb = readDb_.load();
+    if (!wantDb && (inst.usingDb || inst.dbReader)) {
+        inst.dbReader.reset();
+        inst.states.clear();
+        inst.usingDb = false;
+        inst.baseline = false;
+        inst.state = -1;
+    }
+    const WeChatBusyState busy = QueryWeChatBusyStateForPid(inst.pid);
+    const bool breakCooldown = ShouldBreakWeChatCooldown(inst.prevBusy, busy);
+    inst.prevBusy = busy;
+    if (busy == WeChatBusyState::ForegroundShown)
+        inst.pendingForegroundSync = true;
+    const WeChatThrottleInput input{busy,
+                                    !inst.held.empty() || inst.usingDb,
+                                    inst.unread,
+                                    loop.tick,
+                                    inst.lastRead,
+                                    inst.busyUntilTick,
+                                    inst.sampledWhileBusy,
+                                    loop.flashWake,
+                                    inst.followUpTick,
+                                    breakCooldown};
+    const WeChatThrottleOutput out = EvaluateWeChatThrottle(input);
+    inst.busyUntilTick = out.nextBusyUntilTick;
+    inst.sampledWhileBusy = out.nextSampledWhileBusy;
+    inst.followUpTick = out.nextFollowUpTick;
+    if (out.waitMs) {
+        nextWaitMs = std::min(nextWaitMs, out.waitMs);
+        return out.requeueFlashWake;
+    }
+    inst.lastRead = loop.tick;
+    if (wantDb && PollInstanceDb(inst, loop, busy))
+        return out.requeueFlashWake;
+    std::vector<std::pair<std::wstring, WeChatRow>> rows;
+    bool anyHung = false;
+    bool found = ReadLiveWindowsForPid(uia, cells, loop.cache, inst.pid, rows, inst.held, inst.lastMainHwnd, anyHung);
+    bool fromHeld = false;
+    if (!found && !anyHung && !inst.held.empty()) {
+        found = fromHeld = ReadHeldRows(loop.cache, inst.held, rows);
+        if (found && inst.state != 3)
+            Log(L"wechat: pid %lu window hidden, reading the %zu chats held from it", inst.pid, inst.held.size());
+    }
+    if (!found && !anyHung) {
+        if (inst.state != 1 && (inst.lastMainHwnd != nullptr || ProcessHasWeixinDll(inst.pid)))
+            Log(L"wechat: pid %lu chat list is not readable (open its window once)", inst.pid);
+        inst.state = 1;
+        inst.reading = inst.baseline = inst.pendingForegroundSync = false;
+        if (inst.held.empty()) {
+            inst.states.clear();
+            inst.unread = 0;
+        }
+        return out.requeueFlashWake;
+    }
+    if (found) {
+        if (inst.state < 2 || (inst.state == 3 && !fromHeld))
+            Log(L"wechat: reading pid %lu chat list (%zu chats in view)", inst.pid, rows.size());
+        PublishInstanceRows(inst, loop, busy, rows, fromHeld ? 3 : 2);
+    } else {
+        inst.reading = false;
+    }
+    return out.requeueFlashWake;
+}
 
 void WeChatSource::PublishStatus(std::set<DWORD> activeReading, int totalUnread)
 {
@@ -725,7 +949,11 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
 {
     loop.wasRunning = true;
     std::erase_if(loop.instances, [&](const auto& kv) { return std::ranges::none_of(loop.procs, [&](const auto& p) { return p.first == kv.first; }); });
-    const bool flashWake = wakePending_.exchange(false);
+    loop.cache = cache;
+    loop.tick = tick;
+    loop.flashWake = wakePending_.exchange(false);
+    const ULONGLONG lastFlash = lastFlash_.load();
+    loop.recentFlash = lastFlash && tick - lastFlash < kOpenSummaryFlashMs;
     bool requeueWake = false;
     int totalUnread = 0;
     int maxState = 0;
@@ -734,8 +962,10 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
     std::set<DWORD> activeReading;
     for (const auto& [pid, program] : loop.procs) {
         WeChatInstance& inst = loop.instances[pid];
+        inst.pid = pid;
         inst.exe = program;
-        PollWeChatInstance(uia, cells, cache, pid, inst, blockOfficial_, postCards_, notify_, msg_, tick, flashWake, requeueWake, minThrottleWait);
+        if (PollInstance(uia, cells, inst, loop, minThrottleWait))
+            requeueWake = true;
         maxState = std::max(maxState, inst.state);
         if (inst.followUpTick)
             soonestFollowUp = soonestFollowUp ? std::min(soonestFollowUp, inst.followUpTick) : inst.followUpTick;
@@ -746,7 +976,7 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
     if (requeueWake)
         wakePending_ = true;
     PublishStatus(std::move(activeReading), totalUnread);
-    DWORD pollWait = maxState >= 2 ? 2000 : (maxState == 1 ? 10000 : 6000);
+    DWORD pollWait = maxState == 4 ? 1000 : maxState >= 2 ? 2000 : (maxState == 1 ? 10000 : 6000);
     if (soonestFollowUp) {
         const ULONGLONG now = GetTickCount64();
         pollWait = std::min(pollWait, now < soonestFollowUp ? DWORD(soonestFollowUp - now) : 0);
@@ -766,8 +996,7 @@ void WeChatSource::Run()
         while (!stop_ && uia && cells) {
             const ULONGLONG tick = GetTickCount64();
             loop.RefreshProcesses(windows, tick);
-            detail::HandlePendingWeChatOpen(uia.get(), cells.get(), wake_, stop_, openMu_, pendingOpenChat_, pendingOpenPid_, loop.procs, loop.lastMainByPid,
-                                            loop.openLoggedMask);
+            HandlePendingOpen(uia.get(), cells.get(), loop);
             if (loop.procs.empty()) {
                 if (loop.wasRunning)
                     Log(L"wechat: WeChat is not running");

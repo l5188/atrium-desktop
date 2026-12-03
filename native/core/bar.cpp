@@ -1,6 +1,4 @@
 #include "bar.h"
-#include "bar_drop.h"
-#include "bar_entries.h"
 
 #include "localization.h"
 #include "render/continuous_corners.h"
@@ -21,6 +19,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace atrium {
@@ -72,6 +72,72 @@ void RegisterClasses(HINSTANCE instance)
 } // namespace
 
 void RefreshCaptureExclusion() { ApplyCapturePolicies(); }
+
+// OLE drop target on the input window: files dragged over an app bring it to
+// the front after a moment; dropping opens them with that app.
+struct BarDropTarget : winrt::implements<BarDropTarget, IDropTarget> {
+    Bar* bar;
+    bool files = false;
+    explicit BarDropTarget(Bar* b) : bar(b) {}
+
+    DWORD Effect(POINTL pt)
+    {
+        std::wstring key = bar->FileDragOver(POINT{pt.x, pt.y});
+        return files && !key.empty() && bar->canOpenFiles && bar->canOpenFiles(key) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    }
+
+    HRESULT __stdcall DragEnter(IDataObject* data, DWORD, POINTL pt, DWORD* effect) override
+    {
+        FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        files = data && data->QueryGetData(&fe) == S_OK;
+        *effect = Effect(pt);
+        return S_OK;
+    }
+
+    HRESULT __stdcall DragOver(DWORD, POINTL pt, DWORD* effect) override
+    {
+        *effect = Effect(pt);
+        return S_OK;
+    }
+
+    HRESULT __stdcall DragLeave() override
+    {
+        bar->FileDragLeave();
+        return S_OK;
+    }
+
+    HRESULT __stdcall Drop(IDataObject* data, DWORD, POINTL pt, DWORD* effect) override
+    {
+        *effect = Effect(pt);
+        std::wstring key = bar->fileHoverKey_;
+        bar->FileDragLeave();
+        if (*effect == DROPEFFECT_NONE || !data)
+            return S_OK;
+        FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM sm{};
+        if (FAILED(data->GetData(&fe, &sm)))
+            return S_OK;
+        std::vector<std::wstring> paths;
+        if (auto* drop = static_cast<HDROP>(GlobalLock(sm.hGlobal))) {
+            UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count && i < 64; ++i) {
+                if (const UINT len = DragQueryFileW(drop, i, nullptr, 0); len > 0) {
+                    std::wstring p(len + 1, L'\0');
+                    const UINT copied = DragQueryFileW(drop, i, p.data(), UINT(p.size()));
+                    if (copied > 0) {
+                        p.resize(copied);
+                        paths.push_back(std::move(p));
+                    }
+                }
+            }
+            GlobalUnlock(sm.hGlobal);
+        }
+        ReleaseStgMedium(&sm);
+        if (!paths.empty() && bar->onDropFiles)
+            bar->onDropFiles(key, paths);
+        return S_OK;
+    }
+};
 
 UINT Bar::AppBarNotice()
 {
@@ -663,8 +729,12 @@ void Bar::SetStatus(const SystemStatus& status)
 {
     if (status == status_)
         return;
+    // As icons, the status entry has a slot for the speaker and the battery: it widens as they come.
+    const bool slots = settings_.statusStyle == L"icons" && (status.audio != status_.audio || status.battery != status_.battery);
     status_ = status;
     scene_.status = status;
+    if (slots)
+        Relayout();
     Publish();
     UpdateTooltips();
 }
@@ -693,6 +763,53 @@ void Bar::SetDoNotDisturb(bool on)
         return;
     dnd_ = on;
     Relayout();
+}
+
+RECT Bar::EntryRect(const std::wstring& key) const
+{
+    const EdgeFrame frame{edge_, window_};
+    auto rect = [&](const D2D1_RECT_F& r) { return frame.ToArea(RECT{LONG(r.left), LONG(r.top), LONG(r.right), LONG(r.bottom)}); };
+    for (const auto& it : scene_.extras)
+        if (it.key == key)
+            return rect(it.plate);
+    for (const auto& it : scene_.items)
+        if (it.key == key)
+            return rect(it.plate);
+    if (key == kClockKey)
+        return rect(scene_.clock);
+    // Toasts still have an anchor when their taskbar entry is hidden.
+    const LONG h = LONG(scene_.bar.bottom - scene_.bar.top);
+    if (key == kStartKey || key == kLaunchpadKey)
+        return frame.ToArea(RECT{LONG(scene_.bar.left), LONG(scene_.bar.top), LONG(scene_.bar.left) + h, LONG(scene_.bar.bottom)});
+    return frame.ToArea(RECT{LONG(scene_.bar.right) - h, LONG(scene_.bar.top), LONG(scene_.bar.right), LONG(scene_.bar.bottom)});
+}
+
+RECT Bar::BarRect() const
+{
+    return EdgeFrame{edge_, window_}.ToArea(RECT{LONG(scene_.bar.left), LONG(scene_.bar.top), LONG(scene_.bar.right), LONG(scene_.bar.bottom)});
+}
+
+void Bar::SetMusic(std::shared_ptr<const MusicFeed> feed, bool shown, std::wstring tip)
+{
+    musicTip_ = std::move(tip);
+    const bool relayout = shown != musicShown_;
+    musicShown_ = shown;
+    {
+        std::lock_guard g(lock_);
+        music_ = std::move(feed);
+    }
+    if (relayout) {
+        Relayout(); // the entry comes or goes
+    } else {
+        Publish(false); // the render thread takes up the bars (playing) or lets them settle
+        UpdateTooltips();
+    }
+}
+
+void Bar::WakeRender()
+{
+    if (wake_)
+        SetEvent(wake_);
 }
 
 void Bar::Publish(bool bar)

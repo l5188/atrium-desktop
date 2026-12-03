@@ -19,6 +19,7 @@ constexpr float kShadowDrop = 6, kShadowAlpha = 0.5f;
 constexpr double kFlightHoldMs = 150, kFlightFadeMs = 150, kFlightStepMs = 34;
 constexpr float kRestoreAt = 0.86f;
 constexpr UINT kFlightIdleMs = 60000;
+constexpr float kCloseR = 11; // DIP
 
 D2D1::Matrix4x4F Tilt(float cx, float cy, float ox, float oy, float angle, float depth, float z)
 {
@@ -143,6 +144,24 @@ void StageManager::DrawFaded(Canvas& c, const WindowPicture& p, const std::wstri
     const IconImage made = c.Cached(faded) ? IconImage{} : FadeAway(p.image, float(kPicturePad), float(kPicturePad + p.height), sf, up);
     const float pp = (float(kPicturePad) + sf.margin) * f;
     c.ImagePerspective(faded, made, D2D1::RectF(r.left - pp, r.top - pp, r.right + pp, r.bottom + pp), m, opacity);
+}
+
+void StageManager::PaintClose(Canvas& c, Entry& e, int index, D2D1_POINT_2F corner, D2D1_POINT_2F at, float shown)
+{
+    e.closeAt = at;
+    if (!closeButton_ || shown < 0.01f)
+        return;
+    const bool hot = index == closeHot_, down = index == closePressed_;
+    const float a = std::clamp(shown, 0.f, 1.f);
+    // White, as macOS's close buttons over pictures: a soft shadow under it, the cross dark; greyer pressed.
+    const float face = down ? 0.84f : hot ? 0.93f : 1.f;
+    c.Circle(corner.x, corner.y + 1, kCloseR + 1.5f, D2D1::ColorF(0, 0, 0, 0.16f * a));
+    c.Circle(corner.x, corner.y, kCloseR, D2D1::ColorF(face, face, face, 0.97f * a));
+    const bool halo = c.halo;
+    c.halo = false;
+    c.Glyph(L"\uE711", D2D1::RectF(corner.x - kCloseR, corner.y - kCloseR, corner.x + kCloseR, corner.y + kCloseR), 9,
+            D2D1::ColorF(0.11f, 0.11f, 0.13f, 0.9f * a));
+    c.halo = halo;
 }
 
 void StageManager::PaintEntryIcons(Canvas& c, Entry& e, const Pose& front, D2D1_RECT_F box, float slide, float k, float hv, int index, bool live, bool icons)
@@ -309,11 +328,14 @@ void StageManager::Paint(Canvas& c)
     const bool moving = Animate(c.now);
     for (Entry& e : leaving_)
         PaintEntry(c, e, -1, false);
-    // More sets than the strip holds (the wheel pages through them, round): the last card blurs more and
+    // More sets than the strip holds (the wheel pages through them): the last card blurs more and
     // more down to nothing, the first the same way up, so the strip reads as one that goes on (#112).
+    // Not round, an end it is at has nothing past it, so its card stays clear.
     const bool more = scrollCount_ > entries_.size() && entries_.size() > 1;
+    const bool wrap = scroll_.Wrap(), above = more && (wrap || scroll_.Offset() > 0),
+               below = more && (wrap || scroll_.Offset() + entries_.size() < scrollCount_);
     for (size_t i = 0; i < entries_.size(); ++i)
-        PaintEntry(c, entries_[i], int(i), true, !more ? 0 : i + 1 == entries_.size() ? 1 : i == 0 ? -1 : 0);
+        PaintEntry(c, entries_[i], int(i), true, below && i + 1 == entries_.size() ? 1 : above && i == 0 ? -1 : 0);
     UpdateRegion(moving);
     if (moving)
         c.Continue();

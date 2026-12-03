@@ -357,8 +357,29 @@ public:
         return entries_.back().id;
     }
 
+    // A restore asked for a window with a flight of its own under way starts none of its own (#300): one
+    // already pouring out carries on (its callback brings the window up), a minimize still flying turns
+    // back from where it is, the window coming up as it lands. TurnsBack tells whether a call would.
+    bool TurnsBack(HWND window) const
+    {
+        return std::ranges::any_of(entries_, [&](const FlightEntry& e) { return e.window == window && !e.isRestore && e.phase == GenieFlightPhase::Flying; });
+    }
+
     uint64_t BeginRestore(HWND window, double nowMs, std::function<void()> onRestore)
     {
+        for (FlightEntry& e : entries_) {
+            if (e.window != window)
+                continue;
+            if (e.isRestore && e.phase == GenieFlightPhase::PouringOut)
+                return e.id;
+            if (!e.isRestore && e.phase == GenieFlightPhase::Flying) {
+                e.isRestore = true;
+                e.phase = GenieFlightPhase::PouringOut;
+                e.flightStartMs = nowMs - double(1.0f - e.meshT) * std::max(1.0, e.flightMs);
+                e.restoreCb = std::move(onRestore);
+                return e.id;
+            }
+        }
         FlightEntry e;
         e.id = ++nextId_;
         e.window = window;

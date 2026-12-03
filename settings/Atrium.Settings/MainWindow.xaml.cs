@@ -1,13 +1,19 @@
 using System.Diagnostics;
+using System.Numerics;
+using Microsoft.UI;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Foundation;
 using Windows.UI;
+using Windows.UI.ViewManagement;
 
 namespace Atrium.Settings;
 
@@ -64,7 +70,7 @@ public sealed partial class MainWindow : Window, IDisposable
         Loc.T("Material"), Loc.T("Shape"), Loc.T("Taskbar"), Loc.T("Notifications"), Loc.T("Widgets"),
         Loc.T("Stage Manager"), Loc.T("Displays"), Loc.T("System"), Loc.T("Design language"), Loc.T("About"),
         Loc.T("Start menu"), Loc.T("Tray"), Loc.T("Status bar"), Loc.T("Time"), Loc.T("Input method"), Loc.T("Now Playing"), Loc.T("File Stacks"),
-        Loc.T("Launchpad"),
+        Loc.T("Launchpad"), Loc.T("Menu bar"),
     ];
 
     private readonly CoreClient _client = new();
@@ -89,6 +95,8 @@ public sealed partial class MainWindow : Window, IDisposable
     public MainWindow(int startPage = -1)
     {
         InitializeComponent();
+        InitSidebarFade();
+        InitMenuBarPage();
         AutomationProperties.SetAutomationId(SaveButton, "SaveButton");
         AutomationProperties.SetAutomationId(ClockSecondsSwitch.Switch, "ClockSecondsSwitch");
         // Windows 10 (#106): no Mica there, and a bitmap decoded during the first frame takes its XAML
@@ -173,12 +181,12 @@ public sealed partial class MainWindow : Window, IDisposable
         _mains =
         [
             MainMaterial, MainShape, MainDock, MainNotify, MainWidgets, MainStage, MainDisplays, MainSystem, DesignStack, MainAbout,
-            MainStart, MainTray, MainStatus, MainClock, MainIme, ExtrasPage(NowPlayingPage), ExtrasPage(StacksPage), ExtrasPage(LaunchpadPage),
+            MainStart, MainTray, MainStatus, MainClock, MainIme, ExtrasPage(NowPlayingPage), ExtrasPage(StacksPage), ExtrasPage(LaunchpadPage), MainMenuBar,
         ];
         _sides =
         [
             SideMaterial, SideShape, SideDock, SideNotify, SideWidgets, SideStage, null, null, null, null,
-            SideStart, SideTray, SideStatus, SideClock, SideIme, ExtrasSide(NowPlayingPage), ExtrasSide(StacksPage), ExtrasSide(LaunchpadPage),
+            SideStart, SideTray, SideStatus, SideClock, SideIme, ExtrasSide(NowPlayingPage), ExtrasSide(StacksPage), ExtrasSide(LaunchpadPage), SideMenuBar,
         ];
         InitDisplays();
         InitUpdates();
@@ -383,6 +391,7 @@ public sealed partial class MainWindow : Window, IDisposable
         TaskbarAppVolumeSwitch.IsOn = CurrentSettings.TaskbarAppVolume;
         TaskbarAppVolumeOptions.Visibility = CurrentSettings.TaskbarAppVolume ? Visibility.Visible : Visibility.Collapsed;
         GenieSwitch.IsOn = CurrentSettings.GenieMinimize;
+        LoadMenuBarPage();
         GenieSpeedRow.Visibility = CurrentSettings.GenieMinimize ? Visibility.Visible : Visibility.Collapsed;
         (CurrentSettings.GenieSpeed switch
         { "fastest" => GenieSpeedFastest, "fast" => GenieSpeedFast, "slow" => GenieSpeedSlow, _ => GenieSpeedNormal }).IsChecked = true;
@@ -496,6 +505,7 @@ public sealed partial class MainWindow : Window, IDisposable
         s.AttentionLight = AttentionLightSwitch.IsOn;
         s.AttentionBounce = AttentionBounceSwitch.IsOn;
         s.BarBadges = BarBadgesSwitch.IsOn;
+        WeChatReadDbSwitch.IsEnabled = s.NotifyWeChat || s.BarBadges;
     });
 
     private void OnHoverRiseToggled(object sender, RoutedEventArgs e)
@@ -743,5 +753,105 @@ public sealed partial class MainWindow : Window, IDisposable
         CurrentSettings.ApplyMaterial(BarSettings.Liquid());
         LoadIntoControls();
         Changed();
+    }
+
+    // ---- Theme ----
+
+    // Windows' colours: switched between light and dark while the window is open, the window follows.
+    private readonly UISettings _colors = new();
+    private TypedEventHandler<UISettings, object>? _colorsChanged;
+
+    private void InitTheme()
+    {
+        _colorsChanged = (_, _) => DispatcherQueue.TryEnqueue(FollowSystemTheme);
+        _colors.ColorValuesChanged += _colorsChanged;
+        FollowSystemTheme();
+    }
+
+    private void UnsubscribeTheme()
+    {
+        if (_colorsChanged == null) return;
+        _colors.ColorValuesChanged -= _colorsChanged;
+        _colorsChanged = null;
+    }
+
+    private void FollowSystemTheme()
+    {
+        if (_updatesClosed || App.ThemeOverride != null) return;
+        var background = _colors.GetColorValue(UIColorType.Background);
+        bool dark = background.R + background.G + background.B < 3 * 128;
+        RootGrid.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
+        Tokens.SetDark(dark);
+        if (_moduleCards.Count > 0) RefreshModuleGallery();
+        var bar = AppWindow.TitleBar;
+        bar.ButtonForegroundColor = dark ? Colors.White : Colors.Black;
+        bar.ButtonHoverForegroundColor = bar.ButtonPressedForegroundColor = bar.ButtonForegroundColor;
+        bar.ButtonInactiveForegroundColor = dark ? Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x80, 0, 0, 0);
+        bar.ButtonHoverBackgroundColor = dark ? Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0F, 0, 0, 0);
+    }
+
+    // ---- Sidebar ----
+
+    // The sidebar's list scrolls under its footer (the core's state, and an update when there is one). The
+    // list is drawn through a mask that fades it out above the footer, over the window's Mica: its own
+    // visual stays (input, focus, accessibility) but is not seen; a copy of it (a visual surface) is shown
+    // through the mask. The fade follows the footer's top, gliding when the update button comes or goes.
+    private const float SidebarFadeDip = 36;   // the fade's height above the footer
+    private const float SidebarClearDip = 10;  // the list is gone this far above the footer's top
+    private CompositionVisualSurface? _navSurface;
+    private SpriteVisual? _navSprite;
+    private CompositionLinearGradientBrush? _navMask;
+    private float _navFadeTop = -1;
+
+    private void InitSidebarFade()
+    {
+        var source = ElementCompositionPreview.GetElementVisual(Nav);
+        var c = source.Compositor;
+        _navSurface = c.CreateVisualSurface();
+        _navSurface.SourceVisual = source;
+        _navMask = c.CreateLinearGradientBrush();
+        _navMask.MappingMode = CompositionMappingMode.Absolute;
+        _navMask.ColorStops.Add(c.CreateColorGradientStop(0, Colors.Black));
+        _navMask.ColorStops.Add(c.CreateColorGradientStop(1, Colors.Transparent));
+        var brush = c.CreateMaskBrush();
+        brush.Source = c.CreateSurfaceBrush(_navSurface);
+        brush.Mask = _navMask;
+        _navSprite = c.CreateSpriteVisual();
+        _navSprite.Brush = brush;
+        ElementCompositionPreview.SetElementChildVisual(NavHost, _navSprite);
+        source.Opacity = 0; // the copy shows it
+        NavHost.SizeChanged += (_, _) => UpdateSidebarFade(false);
+        SidebarFooter.SizeChanged += (_, _) => UpdateSidebarFade(true);
+    }
+
+    private void UpdateSidebarFade(bool animate)
+    {
+        if (_navSurface == null || _navSprite == null || _navMask == null || NavHost.ActualHeight <= 0) return;
+        var size = new Vector2((float)NavHost.ActualWidth, (float)NavHost.ActualHeight);
+        _navSurface.SourceSize = size;
+        _navSprite.Size = size;
+        // The footer's top in the list's coordinates; the list's end can scroll up past it.
+        float footerTop = (float)SidebarFooter.TransformToVisual(NavHost).TransformPoint(default).Y;
+        float clear = size.Y - footerTop + SidebarClearDip;
+        Nav.Padding = new Thickness(0, 0, 12, Math.Max(0, clear + SidebarFadeDip)); // the list's end comes to rest above the fade
+        float end = footerTop - SidebarClearDip, start = end - SidebarFadeDip;
+        if (!animate || _navFadeTop < 0)
+        {
+            _navMask.StartPoint = new Vector2(0, start);
+            _navMask.EndPoint = new Vector2(0, end);
+        }
+        else if (Math.Abs(_navFadeTop - start) > 0.5f)
+        {
+            var c = _navMask.Compositor;
+            var ease = c.CreateCubicBezierEasingFunction(new Vector2(0.2f, 0.8f), new Vector2(0.3f, 1f));
+            foreach ((string property, float y) in new[] { ("StartPoint", start), ("EndPoint", end) })
+            {
+                var glide = c.CreateVector2KeyFrameAnimation();
+                glide.InsertKeyFrame(1, new Vector2(0, y), ease);
+                glide.Duration = TimeSpan.FromMilliseconds(260);
+                _navMask.StartAnimation(property, glide);
+            }
+        }
+        _navFadeTop = start;
     }
 }

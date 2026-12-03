@@ -1,5 +1,4 @@
 #include "bar.h"
-#include "bar_entries.h"
 
 #include "clock.h"
 #include "log.h"
@@ -167,41 +166,6 @@ GlassParams BarFrameParams(const Settings& settings, float scale, const BarFrame
 }
 
 std::wstring RemoteBackdropMode(const Settings& s) { return s.widgetBackdrop == L"wallpaper" ? L"wallpaper" : L"desktop"; }
-
-DWORD WaitNextRenderTick(bool paced, bool readback, bool paused, bool pollCapture, bool inkDue, bool showClock, bool showClockSeconds, bool& pendingSnap,
-                         const HANDLE* handles, uint64_t& tick)
-{
-    const DWORD hc = 3 - DWORD(paused);
-    if (pendingSnap) {
-        pendingSnap = false;
-        return WAIT_OBJECT_0 + 1;
-    }
-    if (paced && kWaitForCompositorClock) {
-        DWORD w = kWaitForCompositorClock(hc, handles, 100);
-        if (w == WAIT_OBJECT_0 + hc || w == WAIT_TIMEOUT)
-            ++tick;
-        else if (w > WAIT_OBJECT_0 + hc) {
-            w = WaitForMultipleObjects(hc, handles, FALSE, 6); // no clock (the display is off)
-            ++tick;
-        }
-        return w;
-    }
-    // Idle, a clock with seconds wakes just past the next whole second: a plain second's
-    // timeout drifts by the work of each pass, and every so often a second is skipped.
-    DWORD idle = paused ? INFINITE : 1000;
-    if (!paused && showClock && showClockSeconds) {
-        SYSTEMTIME t{};
-        GetLocalTime(&t);
-        idle = DWORD(1000 - t.wMilliseconds) + 16;
-    }
-    if (!paused && pollCapture)
-        idle = std::min<DWORD>(idle, 16);
-    if (inkDue)
-        idle = std::min<DWORD>(idle, 250);
-    const DWORD w = WaitForMultipleObjects(hc, handles, FALSE, paced ? 6 : readback ? 3 : idle);
-    ++tick;
-    return w;
-}
 
 } // namespace
 
@@ -609,12 +573,7 @@ struct BarRender {
     bool StepFrame(const Gpu& gpu, BackdropSource& capture, GlassRenderer& renderer, BarPainter& painter, PanelGlassHost& panelHost,
                    GenieRenderer& genieRenderer, const HANDLE* handles, bool& pendingSnap, Bar::SessionEnd& stop)
     {
-        const bool owed = barOwed || owedBody || owedMusic || panelHost.AnyOwed();
-        const bool paced = animating || panelsMoving || owed || genieActive;
-        const bool readback = renderer.ReadbackPending() || panelHost.AnyReadbackPending();
-        const bool pollCapture = (!paused && capture.RequiresPolling()) || panelHost.AnyCaptureRequiresPolling();
-        if (WaitNextRenderTick(paced, readback, anyScreenPaused, pollCapture, panelHost.InkDue(), snap.settings.showClock, snap.settings.showClockSeconds,
-                               pendingSnap, handles, tick) == WAIT_OBJECT_0) {
+        if (WaitNextRenderTick(renderer, capture, panelHost, handles, pendingSnap) == WAIT_OBJECT_0) {
             stop = Bar::SessionEnd::Exit;
             return false;
         }
@@ -711,6 +670,45 @@ struct BarRender {
         bool pendingSnap = !snap.visible;
         while (StepFrame(gpu, *capture, renderer, painter, panelHost, genieRenderer, handles, pendingSnap, stop)) {}
         return stop;
+    }
+
+    DWORD WaitNextRenderTick(const GlassRenderer& renderer, const BackdropSource& capture, const PanelGlassHost& panelHost, const HANDLE* handles,
+                             bool& pendingSnap)
+    {
+        const DWORD hc = 3 - DWORD(anyScreenPaused);
+        if (pendingSnap) {
+            pendingSnap = false;
+            return WAIT_OBJECT_0 + 1;
+        }
+        const bool owed = barOwed || owedBody || owedMusic || panelHost.AnyOwed();
+        const bool paced = animating || panelsMoving || owed || genieActive;
+        if (paced && kWaitForCompositorClock) {
+            DWORD w = kWaitForCompositorClock(hc, handles, 100);
+            if (w == WAIT_OBJECT_0 + hc || w == WAIT_TIMEOUT)
+                ++tick;
+            else if (w > WAIT_OBJECT_0 + hc) {
+                w = WaitForMultipleObjects(hc, handles, FALSE, 6); // no clock (the display is off)
+                ++tick;
+            }
+            return w;
+        }
+        // Idle, a clock with seconds wakes just past the next whole second: a plain second's
+        // timeout drifts by the work of each pass, and every so often a second is skipped.
+        DWORD idle = anyScreenPaused ? INFINITE : 1000;
+        if (!anyScreenPaused && snap.settings.showClock && snap.settings.showClockSeconds) {
+            SYSTEMTIME t{};
+            GetLocalTime(&t);
+            idle = DWORD(1000 - t.wMilliseconds) + 16;
+        }
+        const bool pollCapture = (!paused && capture.RequiresPolling()) || panelHost.AnyCaptureRequiresPolling();
+        if (!anyScreenPaused && pollCapture)
+            idle = std::min<DWORD>(idle, 16);
+        if (panelHost.InkDue())
+            idle = std::min<DWORD>(idle, 250);
+        const bool readback = renderer.ReadbackPending() || panelHost.AnyReadbackPending();
+        const DWORD w = WaitForMultipleObjects(hc, handles, FALSE, paced ? 6 : readback ? 3 : idle);
+        ++tick;
+        return w;
     }
 
     Bar& bar;

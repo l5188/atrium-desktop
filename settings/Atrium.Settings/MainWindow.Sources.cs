@@ -181,11 +181,21 @@ public sealed partial class MainWindow
     {
         _notifyDurationTile?.SetValue(CurrentSettings.NotifyAlways ? 31 : CurrentSettings.NotifyTimeout);
         foreach (var vm in _sources) vm.Refresh();
+        WeChatReadDbSwitch.IsOn = CurrentSettings.WeChatReadDb;
+        WeChatReadDbSwitch.IsEnabled = CurrentSettings.NotifyWeChat || CurrentSettings.BarBadges;
     }
 
     internal void SourceChanged()
     {
         if (_loading) return;
+        WeChatReadDbSwitch.IsEnabled = CurrentSettings.NotifyWeChat || CurrentSettings.BarBadges;
+        Changed();
+    }
+
+    private void OnWeChatReadDbToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CurrentSettings.WeChatReadDb = WeChatReadDbSwitch.IsOn;
         Changed();
     }
 
@@ -238,21 +248,30 @@ public sealed partial class MainWindow
         Changed();
     }
 
+    // The apps are chosen in Launchpad (as apps are chosen for its categories); each is kept by its
+    // program's file name (still the same app after it updates into another folder) or its package.
     private async void OnAddExcluded(object sender, RoutedEventArgs e)
     {
-        string? path = await PickProgramAsync();
-        if (path == null) return;
-        // By its program's file name: still the same app after it updates into another folder.
-        string exe = ShellIcons.ExecutablePath(path);
-        if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
-        string entry = Path.GetFileName(exe).ToLowerInvariant();
-        if (CurrentSettings.StageExcluded.Contains(entry, StringComparer.OrdinalIgnoreCase)) return;
-        lock (ProgramPaths) ProgramPaths[entry] = exe;
-        var vm = new ExcludedVm(this, ExcludedTitle(entry), exe, [], [entry]);
-        _excluded.Add(vm);
-        _ = LoadRowIconAsync(vm);
-        SyncExcluded();
-        ExcludedList.ScrollIntoView(vm);
+        var button = (Button)sender;
+        button.IsEnabled = false;
+        List<PickedApp>? picked;
+        try { picked = await _client.PickAppsAsync("stage"); }
+        finally { button.IsEnabled = true; }
+        ExcludedVm? last = null;
+        foreach (var app in picked ?? [])
+        {
+            string entry = app.StageEntry;
+            if (entry.Length == 0 || CurrentSettings.StageExcluded.Contains(entry, StringComparer.OrdinalIgnoreCase)) continue;
+            bool program = entry.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            if (program && app.Exe.Length > 0) lock (ProgramPaths) ProgramPaths[entry] = app.Exe;
+            string icon = app.Path.Length > 0 ? app.Path : app.Aumid.Length > 0 ? @"shell:AppsFolder\" + app.Aumid : "";
+            last = new ExcludedVm(this, app.Name.Length > 0 ? app.Name : ExcludedTitle(entry), icon, [], [entry], named: app.Name.Length > 0);
+            _excluded.Add(last);
+            _ = LoadRowIconAsync(last);
+            SyncExcluded();
+        }
+        if (last == null) return;
+        ExcludedList.ScrollIntoView(last);
         Changed();
     }
 

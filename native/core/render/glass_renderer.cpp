@@ -108,14 +108,14 @@ void PopVisual(IDCompositionDevice* device, IDCompositionVisual* visual, bool op
     device->Commit();
 }
 
-void GlassRenderer::Pop(bool open, float cx, float cy) { PopVisual(dcomp_.get(), visual_.get(), open, cx, cy); }
+void GlassRenderer::Pop(bool open, float cx, float cy)
+{
+    if (!dcomp_ || !visual_)
+        return;
+    PopVisual(dcomp_.get(), visual_.get(), open, cx, cy);
+}
 
-GlassRenderer::GlassRenderer(Gpu gpu, HWND hwnd, int width, int height, bool topmost, bool overlay, bool alignedBackdrop)
-    : gpu_(std::move(gpu)),
-      w_(width),
-      h_(height),
-      alignedBackdrop_(alignedBackdrop),
-      sync_(0) // composition swap chains sync to DWM vblank without blocking in Present(1, 0)
+void GlassRenderer::InitPipeline(bool overlay)
 {
     auto* dev = gpu_.device.get();
     Check(dev->CreateVertexShader(g_GlassVS, sizeof(g_GlassVS), nullptr, vs_.put()));
@@ -162,6 +162,40 @@ GlassRenderer::GlassRenderer(Gpu gpu, HWND hwnd, int width, int height, bool top
     rd.ScissorEnable = TRUE;
     Check(dev->CreateRasterizerState(&rd, scissor_.put()));
 
+    if (overlay) {
+        auto dxgi = gpu_.device.as<IDXGIDevice>();
+        D2D1_FACTORY_OPTIONS fo{};
+        Check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory3), &fo, d2dFactory_.put_void()));
+        Check(d2dFactory_->CreateDevice(dxgi.get(), d2dDevice_.put()));
+        Check(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, d2d_.put()));
+        Check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory3), reinterpret_cast<IUnknown**>(dwrite_.put())));
+    }
+}
+
+void GlassRenderer::CreateOffscreenTarget()
+{
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = UINT(w_);
+    td.Height = UINT(h_);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc = {1, 0};
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    offscreenBack_ = nullptr;
+    Check(gpu_.device->CreateTexture2D(&td, nullptr, offscreenBack_.put()));
+}
+
+GlassRenderer::GlassRenderer(Gpu gpu, HWND hwnd, int width, int height, bool topmost, bool overlay, bool alignedBackdrop)
+    : gpu_(std::move(gpu)),
+      w_(width),
+      h_(height),
+      alignedBackdrop_(alignedBackdrop),
+      sync_(0) // composition swap chains sync to DWM vblank without blocking in Present(1, 0)
+{
+    InitPipeline(overlay);
+
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = UINT(w_);
     desc.Height = UINT(h_);
@@ -173,7 +207,7 @@ GlassRenderer::GlassRenderer(Gpu gpu, HWND hwnd, int width, int height, bool top
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
     desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    Check(gpu_.factory->CreateSwapChainForComposition(dev, &desc, nullptr, swap_.put()));
+    Check(gpu_.factory->CreateSwapChainForComposition(gpu_.device.get(), &desc, nullptr, swap_.put()));
     auto paced = swap_.as<IDXGISwapChain2>();
     Check(paced->SetMaximumFrameLatency(1));
     waitable_ = paced->GetFrameLatencyWaitableObject(); // NOLINT(cppcoreguidelines-prefer-member-initializer): made with the swap chain
@@ -186,14 +220,18 @@ GlassRenderer::GlassRenderer(Gpu gpu, HWND hwnd, int width, int height, bool top
     Check(target_->SetRoot(visual_.get()));
     Check(dcomp_->Commit());
 
-    if (overlay) {
-        D2D1_FACTORY_OPTIONS fo{};
-        Check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory3), &fo, d2dFactory_.put_void()));
-        Check(d2dFactory_->CreateDevice(dxgi.get(), d2dDevice_.put()));
-        Check(d2dDevice_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, d2d_.put()));
-        Check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory3), reinterpret_cast<IUnknown**>(dwrite_.put())));
-    }
+    CreateSizeDependent();
+}
 
+GlassRenderer::GlassRenderer(Offscreen, Gpu gpu, int width, int height, bool overlay, bool alignedBackdrop)
+    : gpu_(std::move(gpu)),
+      w_(width),
+      h_(height),
+      alignedBackdrop_(alignedBackdrop),
+      sync_(0)
+{
+    InitPipeline(overlay);
+    CreateOffscreenTarget();
     CreateSizeDependent();
 }
 
@@ -206,6 +244,8 @@ GlassRenderer::~GlassRenderer()
 
 bool GlassRenderer::Ready()
 {
+    if (!waitable_)
+        return true;
     if (!ready_)
         ready_ = WaitForSingleObject(waitable_, 0) == WAIT_OBJECT_0;
     return ready_;
@@ -213,6 +253,8 @@ bool GlassRenderer::Ready()
 
 void GlassRenderer::SetOffset(POINT offset)
 {
+    if (!swap_)
+        return;
     // DXGI applies this translation with the next pixel buffer, not as an
     // independently committed DirectComposition visual property.
     const DXGI_MATRIX_3X2_F matrix{1, 0, 0, 1, float(offset.x), float(offset.y)};
@@ -292,7 +334,12 @@ void GlassRenderer::Resize(int width, int height)
         d2d_->SetTarget(nullptr);
     rtv_ = nullptr;
     overlayTarget_ = nullptr;
-    Check(swap_->ResizeBuffers(2, UINT(w_), UINT(h_), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT));
+    if (swap_) {
+        Check(swap_->ResizeBuffers(2, UINT(w_), UINT(h_), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT));
+    } else {
+        offscreenBack_ = nullptr;
+        CreateOffscreenTarget();
+    }
     CreateSizeDependent();
     Commit();
 }
@@ -498,7 +545,10 @@ void GlassRenderer::EnsureBackBufferRtv()
     if (rtv_)
         return;
     winrt::com_ptr<ID3D11Texture2D> back;
-    Check(swap_->GetBuffer(0, IID_PPV_ARGS(back.put())));
+    if (swap_)
+        Check(swap_->GetBuffer(0, IID_PPV_ARGS(back.put())));
+    else
+        back = offscreenBack_;
     Check(gpu_.device->CreateRenderTargetView(back.get(), nullptr, rtv_.put()));
 }
 
@@ -579,7 +629,10 @@ bool GlassRenderer::DrawOverlay(const std::function<void(ID2D1DeviceContext2*)>&
 {
     if (!overlayTarget_) {
         winrt::com_ptr<IDXGISurface> surface;
-        Check(swap_->GetBuffer(0, IID_PPV_ARGS(surface.put())));
+        if (swap_)
+            Check(swap_->GetBuffer(0, IID_PPV_ARGS(surface.put())));
+        else
+            surface = offscreenBack_.as<IDXGISurface>();
         D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                                                              D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
         Check(d2d_->CreateBitmapFromDxgiSurface(surface.get(), &bp, overlayTarget_.put()));
@@ -644,10 +697,13 @@ bool GlassRenderer::PresentSpan(std::span<const GlassParams> shapes, const std::
         lastGlassDrawn_ = true;
         recordPresented = true;
     }
-    const UINT presentFlags = DXGI_PRESENT_DO_NOT_WAIT;
-    HRESULT hr = swap_->Present(sync_, presentFlags);
-    if (hr == DXGI_ERROR_INVALID_CALL)
-        hr = swap_->Present(sync_, 0);
+    HRESULT hr = S_OK;
+    if (swap_) {
+        const UINT presentFlags = DXGI_PRESENT_DO_NOT_WAIT;
+        hr = swap_->Present(sync_, presentFlags);
+        if (hr == DXGI_ERROR_INVALID_CALL)
+            hr = swap_->Present(sync_, 0);
+    }
     const PresentStateTransition next = ResolvePresentTransition(hr, hasPresented_, hasBackdrop_, recordPresented);
     ready_ = next.ready;
     hasPresented_ = next.hasPresented;

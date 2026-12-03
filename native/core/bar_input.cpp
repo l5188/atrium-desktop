@@ -1,6 +1,6 @@
 #include "bar.h"
-#include "bar_entries.h"
 #include "clock.h"
+#include "localization.h"
 #include "render/ui_font.h"
 #include "shell/task_rules.h"
 #include "ui/surface.h"
@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace atrium {
 
@@ -181,6 +182,22 @@ void Bar::HandleButtonUp(UINT m, WPARAM w, POINT pt)
     }
 }
 
+// A click on one of the bar's own entries: what it opens, above its rectangle.
+void Bar::ClickEntry(const std::wstring& key)
+{
+    const RECT anchor = EntryRect(key);
+    if (key == kMoreKey && onOverflow)
+        onOverflow(hidden_, anchor);
+    for (auto [k, f] : {std::pair{kStartKey, &onStartClick}, {kNotifyKey, &onNotifyClick}, {kTrayKey, &onTrayClick}, {kStatusKey, &onStatusClick}})
+        if (key == k && *f)
+            (*f)(anchor);
+    for (auto [k, f] : {std::pair{kClockKey, &onClockClick}, {kDesktopKey, &onDesktopClick}, {kImeKey, &onImeClick}})
+        if (key == k && *f)
+            (*f)();
+    if ((key == kLaunchpadKey || key == kMusicKey || key == kStacksKey) && onExtraClick)
+        onExtraClick(key, anchor);
+}
+
 void Bar::HandleCaptureChanged(HWND h, LPARAM l)
 {
     if (reinterpret_cast<HWND>(l) != h && dragging_) {
@@ -332,7 +349,6 @@ void Bar::BeginDrag(POINT pt)
     grabDx_ = pressPt_.x - int((plate.left + plate.right) / 2);
     dragX_ = pt.x;
     scene_.pressedKey.clear();
-    HideTooltip();
     Relayout();
 }
 
@@ -518,6 +534,69 @@ bool Bar::ShowPreviewFor(const std::wstring& key)
     previewShown_ = true;
     onPreview(key, item->windows, tip);
     return true;
+}
+
+std::wstring FormatNetworkTooltip(const SystemStatus& st)
+{
+    auto wifiLine = [](const std::wstring& n, int s) { return s >= 0 ? TrFormat(L"Wi-Fi %s · signal %d%%", n.c_str(), s) : TrFormat(L"Wi-Fi %s", n.c_str()); };
+    if (st.links.size() < 2)
+        return !st.connected ? (st.airplane ? Tr(L"Airplane mode") : Tr(L"No network")) : st.wifi ? wifiLine(st.network, st.signal) : st.network;
+    std::wstring out;
+    size_t n = 0;
+    auto add = [&](bool primary) {
+        for (const auto& l : st.links)
+            if (l.primary == primary && n < 3) {
+                const std::wstring& name = l.network.empty() ? l.alias : l.network;
+                out += (n++ ? L"\n" : L"") + (l.kind == NetworkLink::Kind::Wifi ? wifiLine(name, l.signal) : name);
+            }
+    };
+    add(true);
+    add(false);
+    return st.links.size() > 3 ? out + L'\n' + TrFormat(L"+%d more", int(st.links.size() - 3)) : out;
+}
+
+std::wstring Bar::TooltipText(const std::wstring& key) const
+{
+    if (key == kStartKey)
+        return Tr(L"Start");
+    if (key == kLaunchpadKey)
+        return Tr(L"Launchpad");
+    if (key == kMusicKey)
+        return musicTip_.empty() ? std::wstring(Tr(L"Now Playing")) : musicTip_;
+    if (key == kStacksKey)
+        return Tr(L"File Stacks");
+    if (key == kNotifyKey) {
+        if (dnd_)
+            return unread_ ? TrFormat(L"%d unread notifications · Do Not Disturb", int(unread_)) : Tr(L"Notifications · Do Not Disturb");
+        return unread_ ? TrFormat(L"%d unread notifications", int(unread_)) : Tr(L"Notifications");
+    }
+    if (key == kTrayKey)
+        return Tr(L"Tray");
+    if (key == kImeKey)
+        return Tr(L"Input method");
+    if (key == kDesktopKey)
+        return Tr(L"Show Desktop");
+    if (key == kStatusKey) {
+        const SystemStatus& st = status_;
+        std::wstring net = FormatNetworkTooltip(st);
+        std::wstring more;
+        if (st.battery)
+            more = st.charging ? TrFormat(L"\nBattery %d%% · plugged in", st.batteryPercent) : TrFormat(L"\nBattery %d%%", st.batteryPercent);
+        if (st.audio)
+            more += st.muted ? Tr(L"\nMuted") : TrFormat(L"\nVolume %d%%", st.volume);
+        return net + more;
+    }
+    if (key == kMoreKey)
+        return TrFormat(L"%d more apps", int(hidden_.size()));
+    if (key == kClockKey) {
+        wchar_t buf[128] = {};
+        GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_LONGDATE, nullptr, nullptr, buf, 128, nullptr);
+        return buf;
+    }
+    for (const auto& t : items_)
+        if (t.key == key)
+            return t.windows.size() > 1 ? TrFormat(L"%s · %d windows", t.name.c_str(), int(t.windows.size())) : t.name;
+    return {};
 }
 
 void Bar::ShowTooltip()

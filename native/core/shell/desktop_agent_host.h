@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace atrium {
 
@@ -24,6 +25,7 @@ struct DesktopAgentHostOptions {
     int failSnapshotPostCountForTest = 0;
     std::function<void(RECT)> onAnchorAppliedForTest;
     bool failTrayHostStartForTest = false;
+    std::function<void(std::vector<HostIcon>& icons, bool& yielded, TrayHostYieldReason& yieldReason)> snapshotSourceForTest;
 };
 
 int RunDesktopAgent(DWORD corePid, uint64_t generation, HINSTANCE instance, const wchar_t* cmdPipeOverride = nullptr, const wchar_t* evtPipeOverride = nullptr,

@@ -275,6 +275,15 @@ void ExtrasHost::PrewarmLaunchpad()
         launchpad_.Prewarm(mi.rcWork);
 }
 
+void ExtrasHost::PickApps(std::wstring title, const std::vector<std::wstring>& chosen, Launchpad::PickDone done)
+{
+    POINT pt{};
+    GetCursorPos(&pt);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi);
+    launchpad_.Pick(mi.rcWork, std::move(title), chosen, std::move(done));
+}
+
 void ExtrasHost::ClosePopups()
 {
     lastBar_ = nullptr;

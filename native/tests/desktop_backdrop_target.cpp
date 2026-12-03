@@ -1,7 +1,8 @@
 #include "render/desktop_backdrop.h"
 #include "render/desktop_backdrop_target.h"
 
-#include <iostream>
+#include <gtest/gtest.h>
+
 #include <vector>
 
 using atrium::DesktopBackdropTarget;
@@ -12,13 +13,19 @@ namespace {
 
 HWND FakeHwnd(uintptr_t v) { return reinterpret_cast<HWND>(v); }
 
-bool Require(bool condition, const char* message)
-{
-    if (condition)
-        return true;
-    std::cerr << message << '\n';
-    return false;
-}
+struct EventHandle {
+    HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+    EventHandle() = default;
+    ~EventHandle()
+    {
+        if (handle != nullptr)
+            CloseHandle(handle);
+    }
+
+    EventHandle(const EventHandle&) = delete;
+    EventHandle& operator=(const EventHandle&) = delete;
+};
 
 DesktopHostCandidate MakeProgman(uintptr_t id, bool hasDefView)
 {
@@ -46,7 +53,7 @@ DesktopHostCandidate MakeWorker(uintptr_t id, bool hasDefView, bool visible, boo
     };
 }
 
-bool CheckRaisedAndUnsplitDesktop()
+TEST(DesktopBackdropTargetTest, RaisedAndUnsplitDesktop)
 {
     // Windows 11 24H2+ Raised Desktop keeps SHELLDLL_DefView inside Progman even if extra WorkerWs exist.
     const std::vector<DesktopHostCandidate> raised = {
@@ -54,15 +61,14 @@ bool CheckRaisedAndUnsplitDesktop()
         MakeProgman(0x20, true),
     };
     const DesktopBackdropTarget t1 = SelectDesktopBackdropTarget(raised);
-    if (!Require(t1.hwnd == FakeHwnd(0x20) && t1.isProgman, "24H2+ Raised Desktop selects Progman"))
-        return false;
+    EXPECT_TRUE(t1.hwnd == FakeHwnd(0x20) && t1.isProgman) << "24H2+ Raised Desktop selects Progman";
 
     const std::vector<DesktopHostCandidate> unsplit = {MakeProgman(0x21, true)};
     const DesktopBackdropTarget t2 = SelectDesktopBackdropTarget(unsplit);
-    return Require(t2.hwnd == FakeHwnd(0x21) && t2.isProgman, "unsplit desktop selects Progman");
+    EXPECT_TRUE(t2.hwnd == FakeHwnd(0x21) && t2.isProgman) << "unsplit desktop selects Progman";
 }
 
-bool CheckSplitDesktopWithLiveWallpaper()
+TEST(DesktopBackdropTargetTest, SplitDesktopWithLiveWallpaper)
 {
     // Win10 / Win11 23H2: DefView WorkerW -> Wallpaper WorkerW (behind DefView) -> Progman (no DefView).
     const std::vector<DesktopHostCandidate> splitLive = {
@@ -71,10 +77,10 @@ bool CheckSplitDesktopWithLiveWallpaper()
         MakeProgman(0x300, false),
     };
     const DesktopBackdropTarget t = SelectDesktopBackdropTarget(splitLive);
-    return Require(t.hwnd == FakeHwnd(0x200) && !t.isProgman, "23H2 split desktop with live wallpaper selects WorkerW behind DefView");
+    EXPECT_TRUE(t.hwnd == FakeHwnd(0x200) && !t.isProgman) << "23H2 split desktop with live wallpaper selects WorkerW behind DefView";
 }
 
-bool CheckSplitDesktopFallbacks()
+TEST(DesktopBackdropTargetTest, SplitDesktopFallbacks)
 {
     // Split desktop without a live wallpaper child falls back to Progman.
     const std::vector<DesktopHostCandidate> noChild = {
@@ -83,8 +89,7 @@ bool CheckSplitDesktopFallbacks()
         MakeProgman(0x300, false),
     };
     const DesktopBackdropTarget t1 = SelectDesktopBackdropTarget(noChild);
-    if (!Require(t1.hwnd == FakeHwnd(0x300) && t1.isProgman, "split desktop without visible child falls back to Progman"))
-        return false;
+    EXPECT_TRUE(t1.hwnd == FakeHwnd(0x300) && t1.isProgman) << "split desktop without visible child falls back to Progman";
 
     // Hidden, cloaked, or undersized WorkerW behind DefView must be ignored.
     const std::vector<DesktopHostCandidate> invalidWorkers = {
@@ -95,8 +100,7 @@ bool CheckSplitDesktopFallbacks()
         MakeProgman(0x300, false),
     };
     const DesktopBackdropTarget t2 = SelectDesktopBackdropTarget(invalidWorkers);
-    if (!Require(t2.hwnd == FakeHwnd(0x300) && t2.isProgman, "hidden, cloaked, or tiny WorkerW falls back to Progman"))
-        return false;
+    EXPECT_TRUE(t2.hwnd == FakeHwnd(0x300) && t2.isProgman) << "hidden, cloaked, or tiny WorkerW falls back to Progman";
 
     // A stray WorkerW above SHELLDLL_DefView in Z-order must not be picked as a wallpaper host.
     const std::vector<DesktopHostCandidate> strayAbove = {
@@ -105,10 +109,10 @@ bool CheckSplitDesktopFallbacks()
         MakeProgman(0x300, false),
     };
     const DesktopBackdropTarget t3 = SelectDesktopBackdropTarget(strayAbove);
-    return Require(t3.hwnd == FakeHwnd(0x300) && t3.isProgman, "stray WorkerW above DefView is ignored");
+    EXPECT_TRUE(t3.hwnd == FakeHwnd(0x300) && t3.isProgman) << "stray WorkerW above DefView is ignored";
 }
 
-bool CheckSkipFailedWorkerAndMissingDesktop()
+TEST(DesktopBackdropTargetTest, SkipFailedWorkerAndMissingDesktop)
 {
     const std::vector<DesktopHostCandidate> splitLive = {
         MakeWorker(0x100, true, true, false, false),
@@ -116,8 +120,7 @@ bool CheckSkipFailedWorkerAndMissingDesktop()
         MakeProgman(0x300, false),
     };
     const DesktopBackdropTarget skippedToProgman = SelectDesktopBackdropTarget(splitLive, FakeHwnd(0x200));
-    if (!Require(skippedToProgman.hwnd == FakeHwnd(0x300) && skippedToProgman.isProgman, "skipWorker falls back to Progman"))
-        return false;
+    EXPECT_TRUE(skippedToProgman.hwnd == FakeHwnd(0x300) && skippedToProgman.isProgman) << "skipWorker falls back to Progman";
 
     const std::vector<DesktopHostCandidate> twoWorkers = {
         MakeWorker(0x100, true, true, false, false),
@@ -126,54 +129,40 @@ bool CheckSkipFailedWorkerAndMissingDesktop()
         MakeProgman(0x300, false),
     };
     const DesktopBackdropTarget skippedToSecond = SelectDesktopBackdropTarget(twoWorkers, FakeHwnd(0x200));
-    if (!Require(skippedToSecond.hwnd == FakeHwnd(0x250) && !skippedToSecond.isProgman, "skipWorker can select next valid WorkerW"))
-        return false;
+    EXPECT_TRUE(skippedToSecond.hwnd == FakeHwnd(0x250) && !skippedToSecond.isProgman) << "skipWorker can select next valid WorkerW";
 
     const DesktopBackdropTarget empty = SelectDesktopBackdropTarget({});
-    return Require(empty.hwnd == nullptr && empty.isProgman, "empty candidate list returns null target");
+    EXPECT_TRUE(empty.hwnd == nullptr && empty.isProgman) << "empty candidate list returns null target";
 }
 
-bool CheckBoundedAsyncRetirementBudget()
+TEST(DesktopBackdropTargetTest, BoundedAsyncRetirementBudget)
 {
     // Allocation failure prevents starting a session that would lack a guaranteed async retirement slot.
     auto failSlot = atrium::AsyncWorkSlot::Create([](PTP_WORK_CALLBACK, PVOID) -> PTP_WORK { return nullptr; });
-    if (!Require(!failSlot, "failed preallocated work creation must abort cleanly without leaking"))
-        return false;
+    EXPECT_FALSE(failSlot) << "failed preallocated work creation must abort cleanly without leaking";
 
-    HANDLE releaseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!Require(releaseEvent != nullptr, "create release event"))
-        return false;
+    EventHandle releaseEvent;
+    ASSERT_NE(releaseEvent.handle, nullptr) << "create release event";
     auto slot = atrium::AsyncWorkSlot::Create();
-    if (!Require(slot != nullptr && slot->DoneEvent() != nullptr, "preallocate async retirement slot")) {
-        CloseHandle(releaseEvent);
-        return false;
-    }
-    slot->Retire([releaseEvent] { WaitForSingleObject(releaseEvent, 5000); });
+    ASSERT_TRUE(slot != nullptr && slot->DoneEvent() != nullptr) << "preallocate async retirement slot";
+    slot->Retire([h = releaseEvent.handle] { WaitForSingleObject(h, 5000); });
     const ULONGLONG t0 = GetTickCount64();
     const bool completedInBudget = atrium::WaitBoundedHandles({slot->DoneEvent()}, 250);
     const ULONGLONG elapsed = GetTickCount64() - t0;
-    SetEvent(releaseEvent);
+    SetEvent(releaseEvent.handle);
     const bool completedAfterRelease = atrium::WaitBoundedHandles({slot->DoneEvent()}, 2000);
-    CloseHandle(releaseEvent);
-    return Require(!completedInBudget && elapsed < 1000 && completedAfterRelease && slot->Finished(),
-                   "stalled async close must time out within 250ms budget without blocking caller");
+    EXPECT_TRUE(!completedInBudget && elapsed < 1000 && completedAfterRelease && slot->Finished())
+        << "stalled async close must time out within 250ms budget without blocking caller";
 }
 
-bool CheckRetryBackoffCurve()
+TEST(DesktopBackdropTargetTest, RetryBackoffCurve)
 {
-    return Require(atrium::ComputeDesktopBackdropRetryDelayMs(0) == 2000.0 && atrium::ComputeDesktopBackdropRetryDelayMs(1) == 2000.0 &&
-                       atrium::ComputeDesktopBackdropRetryDelayMs(2) == 10000.0 && atrium::ComputeDesktopBackdropRetryDelayMs(3) == 60000.0 &&
-                       atrium::ComputeDesktopBackdropRetryDelayMs(4) == 300000.0 && atrium::ComputeDesktopBackdropRetryDelayMs(10) == 300000.0,
-                   "Progman hard failure retry backoff follows 2s -> 10s -> 60s -> 300s cap");
+    EXPECT_EQ(atrium::ComputeDesktopBackdropRetryDelayMs(0), 2000.0) << "Progman hard failure retry backoff follows 2s -> 10s -> 60s -> 300s cap";
+    EXPECT_EQ(atrium::ComputeDesktopBackdropRetryDelayMs(1), 2000.0) << "Progman hard failure retry backoff follows 2s -> 10s -> 60s -> 300s cap";
+    EXPECT_EQ(atrium::ComputeDesktopBackdropRetryDelayMs(2), 10000.0) << "Progman hard failure retry backoff follows 2s -> 10s -> 60s -> 300s cap";
+    EXPECT_EQ(atrium::ComputeDesktopBackdropRetryDelayMs(3), 60000.0) << "Progman hard failure retry backoff follows 2s -> 10s -> 60s -> 300s cap";
+    EXPECT_EQ(atrium::ComputeDesktopBackdropRetryDelayMs(4), 300000.0) << "Progman hard failure retry backoff follows 2s -> 10s -> 60s -> 300s cap";
+    EXPECT_EQ(atrium::ComputeDesktopBackdropRetryDelayMs(10), 300000.0) << "Progman hard failure retry backoff follows 2s -> 10s -> 60s -> 300s cap";
 }
 
 } // namespace
-
-int main()
-{
-    if (!CheckRaisedAndUnsplitDesktop() || !CheckSplitDesktopWithLiveWallpaper() || !CheckSplitDesktopFallbacks() ||
-        !CheckSkipFailedWorkerAndMissingDesktop() || !CheckBoundedAsyncRetirementBudget() || !CheckRetryBackoffCurve())
-        return 1;
-    std::cout << "Desktop backdrop target selection checks passed.\n";
-    return 0;
-}

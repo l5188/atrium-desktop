@@ -26,11 +26,13 @@ public sealed partial class StageInspector : UserControl
     {
         StageSwitch.IsOn = s.StageManager;
         (s.StageOnRight ? StageRight : StageLeft).IsChecked = true;
+        StageOuterEdgeSwitch.IsOn = s.StageOuterEdge;
         (s.StageAutoHide ? StageAutoHide : StageAlways).IsChecked = true;
         StageMinimizeSwitch.IsOn = s.StageMinimize;
         StageDragMergeSwitch.IsOn = s.StageDragMerge;
         StageCloseButtonSwitch.IsOn = s.StageCloseButton;
         StageScrollWrapSwitch.IsOn = s.StageScrollWrap;
+        StageNotFullscreenSwitch.IsOn = s.StageNotFullscreen;
         StageAvoidSwitch.IsOn = s.StageAvoid;
     }
 
@@ -49,6 +51,9 @@ public sealed partial class StageInspector : UserControl
         if (sender is not RadioButton { Tag: string tag }) return;
         Apply(s => s.StageOnRight = tag == "right", refreshPreview: true);
     }
+
+    private void OnStageOuterEdgeToggled(object sender, RoutedEventArgs e) =>
+        Apply(s => s.StageOuterEdge = StageOuterEdgeSwitch.IsOn);
 
     private void OnStageModeChecked(object sender, RoutedEventArgs e)
     {
@@ -70,4 +75,7 @@ public sealed partial class StageInspector : UserControl
 
     private void OnStageScrollWrapToggled(object sender, RoutedEventArgs e) =>
         Apply(s => s.StageScrollWrap = StageScrollWrapSwitch.IsOn);
+
+    private void OnStageNotFullscreenToggled(object sender, RoutedEventArgs e) =>
+        Apply(s => s.StageNotFullscreen = StageNotFullscreenSwitch.IsOn);
 }

@@ -85,6 +85,14 @@ internal sealed partial class BarSettings
     public bool BarFullscreenHide { get; set; } = true; // always shown: a full-screen app in front (a video, F11) has the screen
     public string BarEdge { get; set; } = "bottom"; // bottom | top | left | right
     public string StatusStyle { get; set; } = "ring"; // ring | icons (network, volume, battery as on the Windows taskbar)
+    public bool MenuBar { get; set; }                        // the menu bar at the top of the main display
+    public string MenuBarStyle { get; set; } = "light";      // light | dark | transparent
+    // The menu bar's entries on its right, in this order; kMenuBarItems in native/core/settings.h.
+    public static readonly string[] MenuBarItemIds =
+        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "search", "control", "clock"];
+    public List<string> MenuBarItems { get; set; } = [.. MenuBarItemIds];
+    public const int MaxMenuBarApps = 16;
+    public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries
     // The control centre's optional modules, in order; kControlModules in native/core/settings.h.
     public static readonly string[] ControlModuleIds = ["stage", "energysaver", "darkmode", "hotspot", "dnd", "airplane"];
     public List<string> ControlModules { get; set; } = ["stage"];
@@ -112,6 +120,7 @@ internal sealed partial class BarSettings
     public bool NotifyFeishu { get; set; } = true;     // Feishu messages as Atrium cards (its own popup, read only)
     public bool NotifyWeChat { get; set; } = true;     // WeChat messages as Atrium cards (its chat list, read only)
     public bool WeChatBlockOfficial { get; set; }       // ... but none for its official accounts (公众号, 订阅号, 服务号)
+    public bool WeChatReadDb { get; set; }              // opt-in: read WeChat 4.x's local encrypted DB in memory (off by default)
     public bool NotifyQQ { get; set; } = true;         // QQ's messages (its Windows notifications)
     public bool NotifyWeCom { get; set; } = true;      // WeCom's messages (a card when it flashes for one)
     public bool NotifyDingTalk { get; set; } = true;   // DingTalk's messages (likewise)
@@ -123,13 +132,16 @@ internal sealed partial class BarSettings
     public bool WidgetsOnRight { get; set; }
     public string WidgetBackdrop { get; set; } = "desktop"; // desktop (captured live) | wallpaper (the files, least work)
     public bool StageManager { get; set; }             // the app in front on the stage, the others in a strip at the side
+    public string StageDisplayMode { get; set; } = "desktop"; // desktop | all
     public bool StageOnRight { get; set; }             // the strip's side; left by default (the widgets take the other side)
+    public bool StageOuterEdge { get; set; }           // place each side-by-side display's strip on its outer edge
     public bool StageAutoHide { get; set; }            // the strip only comes out while the pointer rests on its edge
     public bool StageMinimize { get; set; }            // a window minimized on the stage goes to the strip (off unless chosen)
     public bool StageDragMerge { get; set; } = true;   // a window released over a group in the strip joins it
     public bool StageAvoid { get; set; } = true;       // always shown, a window taking the stage over the strip moves beside it
     public bool StageCloseButton { get; set; } = true; // a card in the strip shows a close button under the pointer
     public bool StageScrollWrap { get; set; } = true;  // scrolling the strip wraps past the last card back to the first
+    public bool StageNotFullscreen { get; set; } = true; // the flight layer a pixel short of the screen: not taken for a full-screen app
     // Apps Stage Manager leaves alone; the default is the Windows Snipping Tool, whose overlay
     // and control bar must stay on screen while recording. Other tools can be added.
     // Keep in step with DefaultStageExcluded() in native/core/stage_excluded.h.
@@ -189,6 +201,8 @@ internal sealed partial class BarSettings
         copy.FolderStacks = [.. FolderStacks];
         copy.FolderStackFiles = [.. FolderStackFiles];
         copy.ControlModules = [.. ControlModules];
+        copy.MenuBarItems = [.. MenuBarItems];
+        copy.MenuBarApps = [.. MenuBarApps];
         return copy;
     }
 
@@ -218,18 +232,21 @@ internal sealed partial class BarSettings
         FolderStackFiles.SequenceEqual(o.FolderStackFiles, StringComparer.OrdinalIgnoreCase) &&
         TextColor == o.TextColor && Language == o.Language && AutoHide == o.AutoHide &&
         BarDodge == o.BarDodge && BarReserve == o.BarReserve && BarFullscreenHide == o.BarFullscreenHide &&
-        BarEdge == o.BarEdge && StatusStyle == o.StatusStyle && ControlModules.SequenceEqual(o.ControlModules) && NotifyTimeout == o.NotifyTimeout &&
+        BarEdge == o.BarEdge && StatusStyle == o.StatusStyle && MenuBar == o.MenuBar && MenuBarStyle == o.MenuBarStyle &&
+        MenuBarItems.SequenceEqual(o.MenuBarItems) && MenuBarApps.SequenceEqual(o.MenuBarApps) &&
+        ControlModules.SequenceEqual(o.ControlModules) && NotifyTimeout == o.NotifyTimeout &&
         NotifyAlways == o.NotifyAlways &&
         NotifyHideBody == o.NotifyHideBody && NotifyFullscreen == o.NotifyFullscreen &&
         ImeStatus == o.ImeStatus && ImeBubble == o.ImeBubble &&
         NotifyListener == o.NotifyListener && NotifyWeChat == o.NotifyWeChat &&
-        WeChatBlockOfficial == o.WeChatBlockOfficial && NotifyFeishu == o.NotifyFeishu &&
+        WeChatBlockOfficial == o.WeChatBlockOfficial && WeChatReadDb == o.WeChatReadDb && NotifyFeishu == o.NotifyFeishu &&
         NotifyQQ == o.NotifyQQ && NotifyWeCom == o.NotifyWeCom && NotifyDingTalk == o.NotifyDingTalk &&
         AttentionLight == o.AttentionLight && AttentionBounce == o.AttentionBounce && BarBadges == o.BarBadges && Bar == o.Bar && Widgets == o.Widgets &&
-        WidgetsOnRight == o.WidgetsOnRight && WidgetBackdrop == o.WidgetBackdrop && StageManager == o.StageManager && StageOnRight == o.StageOnRight &&
+        WidgetsOnRight == o.WidgetsOnRight && WidgetBackdrop == o.WidgetBackdrop &&
+        StageManager == o.StageManager && StageDisplayMode == o.StageDisplayMode && StageOnRight == o.StageOnRight && StageOuterEdge == o.StageOuterEdge &&
         StageAutoHide == o.StageAutoHide && StageMinimize == o.StageMinimize &&
         StageDragMerge == o.StageDragMerge && StageCloseButton == o.StageCloseButton &&
-        StageScrollWrap == o.StageScrollWrap &&
+        StageScrollWrap == o.StageScrollWrap && StageNotFullscreen == o.StageNotFullscreen &&
         StageAvoid == o.StageAvoid &&
         StageExcluded.SequenceEqual(o.StageExcluded, StringComparer.OrdinalIgnoreCase) && WidgetMaterial == o.WidgetMaterial &&
         HideTaskbar == o.HideTaskbar && HideTaskbarKeepWindow == o.HideTaskbarKeepWindow && GenieMinimize == o.GenieMinimize && GenieSpeed == o.GenieSpeed &&

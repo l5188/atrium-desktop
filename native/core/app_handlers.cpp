@@ -26,6 +26,7 @@
 #include "ui/control_center.h"
 #include "ui/desktop_widgets.h"
 #include "ui/ime_bubble.h"
+#include "ui/menu_bar.h"
 #include "ui/notifications.h"
 #include "ui/start_menu.h"
 #include "ui/tray_panel.h"
@@ -81,6 +82,8 @@ void OnImeSample(ImeWatcher::Sample& sample)
         return;
     const std::wstring glyph = ImeGlyph(shown);
     ForBars([&](Bar& bar) { bar.SetIme(glyph); });
+    if (g_app.menuBar)
+        g_app.menuBar->SetIme(glyph);
     if (changed) {
         Log(L"ime: %s (layout %08lX)", glyph.c_str(), shown.layout);
         ShowImeBubble(sample.foreground, shown);
@@ -207,6 +210,8 @@ void HandleStatusMessage(LPARAM l)
     g_app.lastStatus = *status;
     ForBars([&](Bar& bar) { bar.SetStatus(*status); });
     g_app.control->SetStatus(*status), g_app.start->SetStatus(*status), g_app.widgets->SetStatus(*status);
+    if (g_app.menuBar)
+        g_app.menuBar->SetStatus(*status);
 }
 
 LRESULT HandleAddWidgetMessage(WPARAM w, LPARAM l)
@@ -261,6 +266,8 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
     }
     if (g_app.trayPanel)
         g_app.trayPanel->Refresh();
+    if (g_app.menuBar)
+        g_app.menuBar->TrayChanged();
     static std::vector<FlashingTrayIcon> lastFlashing;
     std::vector<FlashingTrayIcon> flashing = g_app.tray ? g_app.tray->FlashingIcons() : std::vector<FlashingTrayIcon>{};
     std::ranges::sort(flashing, [](const auto& a, const auto& b) { return std::tie(a.hostKey, a.pid, a.exe) < std::tie(b.hostKey, b.pid, b.exe); });
@@ -364,6 +371,13 @@ bool HandleHostTimer(HWND h, WPARAM w)
             SetTimer(h, kMessengerTimer, 500, nullptr);
         return true;
     }
+    if (w == kShellReadyTimer) {
+        if (ShellTaskbarAgeMs() >= kShellSettledMs)
+            ShellIsReady(L"its taskbar has been up a while");
+        else if (GetTickCount64() - g_app.shellWaitAt >= kShellWaitMs)
+            ShellIsReady(L"no answer within a minute");
+        return true;
+    }
     if (w == kDisplaySettleTimer) {
         KillTimer(h, kDisplaySettleTimer);
         if (g_app.displaysReady) {
@@ -400,6 +414,8 @@ void HandleDisplayOrDpiMessage(HWND h)
     if (g_app.chrome)
         g_app.chrome->Enforce();
     SyncDisplayBars(g_app.displaySettings, true);
+    if (g_app.menuBar)
+        g_app.menuBar->RefreshDisplays();
     SetTimer(h, kDisplaySettleTimer, 2000, nullptr);
     UpdateDesktopMonitor(true);
 }
@@ -455,8 +471,30 @@ void MessengerFlashed(const std::wstring& program, DWORD pid, const std::wstring
         SetTimer(g_app.host, kMessengerTimer, UINT(MessengerAlerts::kWaitMs + 100), nullptr);
 }
 
+void WaitForShell()
+{
+    if (ShellTaskbarAgeMs() >= kShellSettledMs) {
+        g_app.shellReady = true;
+        return;
+    }
+    g_app.shellWaitAt = GetTickCount64();
+    Log(L"core: Explorer is still starting; the tray host and the taskbar's hiding wait for it");
+    SetTimer(g_app.host, kShellReadyTimer, 500, nullptr);
+}
+
+void ShellIsReady(const wchar_t* why)
+{
+    if (g_app.shellReady)
+        return;
+    g_app.shellReady = true;
+    KillTimer(g_app.host, kShellReadyTimer);
+    Log(L"core: Explorer ready (%s) after %llu ms; tray host and taskbar take over", why, GetTickCount64() - g_app.shellWaitAt);
+    ApplyShellSettings(g_app.displaySettings);
+}
+
 void HandleTaskbarCreated()
 {
+    ShellIsReady(L"its taskbar is up");
     g_app.trayAdded = false;
     AddTrayIcon();
     if (g_app.tray)
@@ -486,6 +524,7 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_STATUS: HandleStatusMessage(l); return true;
     case WM_TRAY_ICONS: HandleTrayIconsMessage(h, w); return true;
     case WM_ATRIUM_ADD_WIDGET: result = HandleAddWidgetMessage(w, l); return true;
+    case WM_ATRIUM_PICK_APPS: PickAppsForSettings(uint64_t(w), PickPurpose(l)); return true;
     case WM_ATRIUM_SETTINGS: ApplySettings(g_app.server->Current()); return true;
     case WM_ATRIUM_SERVER_READY: TrySignalReadyEvent(h); return true;
     case WM_ATRIUM_AGENT_DRAG_OVER: HandleAgentDragOverMessage(w); return true;

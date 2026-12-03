@@ -2,28 +2,29 @@
 
 #include "clock.h"
 #include "log.h"
-#include "ui/genie_minimize_helpers.h"
 
 #include <dwmapi.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace atrium {
 
-using namespace genie_detail;
-
 namespace {
 
-constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E, WM_GENIE_RESTORE = WM_APP + 0x5F;
+constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E;
+constexpr UINT WM_GENIE_RESTORE = WM_APP + 0x5F;
 constexpr UINT_PTR kWatchTimer = 0x4751, kIdleTimer = 0x4752, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
-constexpr UINT kWatchMs = 300, kStateMs = 16, kIdleMs = 4000, kFreshMs = 180;
+constexpr UINT kWatchMs = 300, kStateMs = 16, kFreshMs = 180, kIdleMs = 4000;
 constexpr ULONGLONG kDrawnMs = 350, kNearMs = 1000, kFarMs = 8000;
-constexpr int kRows = 64;
-constexpr size_t kPictureBudget = 128ULL * 1024 * 1024; // pictures of windows not in front stay, for their caption-button minimize
 constexpr double kHoldMs = 90;
+constexpr int kRows = 64, kBoundsPadPx = 8;
+constexpr size_t kPictureBudget = 128ULL * 1024 * 1024; // pictures of windows not in front stay, for their caption-button minimize
 constexpr wchar_t kOverlayClass[] = L"AtriumGenieOverlay";
 
 GenieMinimize* g_genie = nullptr; // the one effect, for its hook
@@ -38,6 +39,138 @@ void CALLBACK OnForeground(HWINEVENTHOOK, DWORD, HWND, LONG object, LONG, DWORD,
 {
     if (object == OBJID_WINDOW && g_genie)
         g_genie->Foreground();
+}
+
+bool QueryTransitionsDisabled(HWND h, BOOL& disabled)
+{
+    disabled = FALSE;
+    return SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &disabled, sizeof(disabled)));
+}
+
+void SetTransitionsDisabled(HWND h, bool disabled)
+{
+    const BOOL off = disabled ? TRUE : FALSE;
+    DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof(off));
+}
+
+bool IsWindowCloaked(HWND h)
+{
+    BOOL cloaked = FALSE;
+    return SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != FALSE;
+}
+
+bool SameProcessKey(const WindowSnapshotKey& a, const WindowSnapshotKey& b)
+{
+    return a.pid == b.pid && a.creationTime.dwLowDateTime == b.creationTime.dwLowDateTime && a.creationTime.dwHighDateTime == b.creationTime.dwHighDateTime;
+}
+
+RECT Frame(HWND h)
+{
+    RECT r{};
+    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))))
+        GetWindowRect(h, &r);
+    return r;
+}
+
+RECT MonitorRect(const RECT& r)
+{
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi);
+    return mi.rcMonitor;
+}
+
+template<class FlightRange> RECT CollectFlightBounds(const FlightRange& flights, const RECT& fallback)
+{
+    std::vector<RECT> rects;
+    rects.reserve(flights.size() * 2);
+    for (const auto& g : flights) {
+        rects.push_back(g.from);
+        rects.push_back(g.to);
+    }
+    if (rects.empty()) {
+        if (IsRectEmpty(&fallback))
+            return {};
+        const RECT tight = ComputeTightFlightBounds(std::span<const RECT>(&fallback, 1), MonitorRect(fallback), kBoundsPadPx);
+        return IsRectEmpty(&tight) ? MonitorRect(fallback) : tight;
+    }
+    RECT clampBounds{};
+    for (const RECT& r : rects) {
+        const RECT m = MonitorRect(r);
+        if (IsRectEmpty(&clampBounds))
+            clampBounds = m;
+        else
+            UnionRect(&clampBounds, &clampBounds, &m);
+    }
+    const RECT tight = ComputeTightFlightBounds(rects, clampBounds, kBoundsPadPx);
+    return IsRectEmpty(&tight) ? MonitorRect(rects.front()) : tight;
+}
+
+// The large picture at the window's monitor resolution (1:1 for a 4K window), never below the old 1600 px.
+int LargePictureMax(HWND h)
+{
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
+        return 1600;
+    const LONG side = std::max(mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
+    return std::clamp(int(side), 1600, 3840);
+}
+
+bool SameSize(const RECT& a, const RECT& b)
+{
+    return std::abs((a.right - a.left) - (b.right - b.left)) <= 2 && std::abs((a.bottom - a.top) - (b.bottom - b.top)) <= 2;
+}
+
+// A window covering its whole monitor (fullscreen video, presentations): no layer is laid over it ahead of time.
+bool CoversMonitor(const RECT& frame)
+{
+    const RECT m = MonitorRect(frame);
+    return frame.left <= m.left && frame.top <= m.top && frame.right >= m.right && frame.bottom >= m.bottom;
+}
+
+bool Minimizable(HWND h)
+{
+    const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+    return h && IsWindowVisible(h) && !IsIconic(h) && (style & WS_MINIMIZEBOX) && (style & WS_CAPTION) == WS_CAPTION && !GetWindow(h, GW_OWNER);
+}
+
+void PaintGenieSoftwareFlight(Canvas& c, const RECT& origin, const std::wstring& key, const WindowPicture& pic, const RECT& from, const RECT& to, float t,
+                              float alpha, int rows)
+{
+    const float opacity = (1 - GenieSmoothStep(0.86f, 1.f, t)) * alpha;
+    if (opacity <= 0.002f)
+        return;
+    GenieMeshInput in;
+    in.fromRect = from;
+    in.toRect = to;
+    const detail::GenieRowSlices s = detail::ComputeGenieRows(in, t, rows);
+    if (!s.valid)
+        return;
+    const float pw = float(pic.width), ph = float(pic.height), pad = float(kPicturePad), invS = 1.f / c.scale;
+    const float ox = float(s.vertical ? origin.left : origin.top), oy = float(s.vertical ? origin.top : origin.left);
+    const float hair = 0.5f * c.scale;
+    for (int i = 0; i < rows; ++i) {
+        const auto rowIdx = static_cast<size_t>(i);
+        const float p0 = s.a[rowIdx], p1 = s.a[rowIdx + 1] + hair;
+        if (p1 - p0 < 0.55f * c.scale)
+            continue;
+        const float lo0 = (s.lo[rowIdx] - ox) * invS, hi0 = (s.hi[rowIdx] - ox) * invS;
+        const float lo1 = (s.lo[rowIdx + 1] - ox) * invS, hi1 = (s.hi[rowIdx + 1] - ox) * invS;
+        const float y0 = (s.sign * p0 - oy) * invS, y1 = (s.sign * p1 - oy) * invS;
+        const float v0 = float(i) / rows, v1 = float(i + 1) / rows;
+        const float s0 = s.sign > 0 ? v0 : 1 - v1, s1 = s.sign > 0 ? v1 : 1 - v0;
+        std::array<D2D1_POINT_2F, 4> quad{};
+        D2D1_RECT_F src{};
+        if (s.vertical) {
+            quad = s.sign > 0 ? std::array{D2D1::Point2F(lo0, y0), D2D1::Point2F(hi0, y0), D2D1::Point2F(hi1, y1), D2D1::Point2F(lo1, y1)} :
+                                std::array{D2D1::Point2F(lo1, y1), D2D1::Point2F(hi1, y1), D2D1::Point2F(hi0, y0), D2D1::Point2F(lo0, y0)};
+            src = D2D1::RectF(pad, pad + s0 * ph, pad + pw, pad + s1 * ph);
+        } else {
+            quad = s.sign > 0 ? std::array{D2D1::Point2F(y0, lo0), D2D1::Point2F(y1, lo1), D2D1::Point2F(y1, hi1), D2D1::Point2F(y0, hi0)} :
+                                std::array{D2D1::Point2F(y1, lo1), D2D1::Point2F(y0, lo0), D2D1::Point2F(y0, hi0), D2D1::Point2F(y1, hi1)};
+            src = D2D1::RectF(pad + s0 * pw, pad, pad + s1 * pw, pad + ph);
+        }
+        c.ImageQuad(key, pic.image, src, quad, opacity);
+    }
 }
 
 } // namespace
@@ -197,7 +330,7 @@ std::vector<std::function<void()>> GenieMinimize::DrainHardwareFlights()
     }
     std::vector<std::function<void()>> pendingCallbacks = stateMachine_.DrainOnShutdown([](HWND h) { return IsWindow(h) != FALSE; });
     for (HardwareFlight& f : hwFlights_) {
-        if (!f.isRestore && f.window == held_)
+        if ((!f.isRestore || f.turned) && f.window == held_)
             Release(f.window);
         if (f.restoreTransitions) {
             f.restoreTransitions = false;
@@ -565,8 +698,16 @@ void GenieMinimize::LaunchHardwareFlight(HWND window, const CachedPictureHit& hi
     const double nowMs = ClockMs();
     primed_ = nullptr;
     primedPicture_ = 0;
+    const bool turns = isRestore && stateMachine_.TurnsBack(window);
     const uint64_t id =
         isRestore ? stateMachine_.BeginRestore(window, nowMs, std::move(cb)) : stateMachine_.BeginMinimize(window, nowMs, std::move(cb), waitForCover);
+    // The window's flight under way goes on (turned back, or already pouring out): no second one (#300).
+    if (const auto it = std::ranges::find_if(hwFlights_, [id](const HardwareFlight& hf) { return hf.id == id; }); it != hwFlights_.end()) {
+        if (turns)
+            it->isRestore = it->turned = true, it->phaseStartMs = nowMs;
+        PublishHardwareFlights();
+        return;
+    }
     hwFlights_.push_back(HardwareFlight{id, hit.pictureId, hit.picture, hit.frame, to, window, isRestore, false, false, nowMs, flightMs_, dissolveMs_});
     PublishHardwareFlights();
 }
@@ -662,7 +803,7 @@ void GenieMinimize::TickHardwareFlights(double nowMs)
             ++it;
             continue;
         }
-        if (!it->isRestore && it->window == held_)
+        if ((!it->isRestore || it->turned) && it->window == held_)
             Release(it->window);
         if (it->restoreTransitions) {
             it->restoreTransitions = false;
@@ -704,6 +845,7 @@ void GenieMinimize::CancelHardwareFlights()
         cb();
 }
 
+// Software fallback (no hardware host): the flights painted on GenieMinimize's own surface.
 void GenieMinimize::Launch(Flight f)
 {
     f.key = L"genie|" + std::to_wstring(++flightGen_);

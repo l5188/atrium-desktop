@@ -3,27 +3,18 @@
 #include "ui/genie_minimize.h"
 #include "ui/window_snapshot.h"
 
+#include <gtest/gtest.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <limits>
 #include <memory>
 #include <unordered_set>
 #include <vector>
 
 namespace {
-
-int g_failures = 0;
-
-void Require(bool ok, const char* message)
-{
-    if (ok)
-        return;
-    std::fprintf(stderr, "FAIL: %s\n", message);
-    ++g_failures;
-}
 
 HWND FakeHwnd(uintptr_t id) { return reinterpret_cast<HWND>(id); }
 
@@ -44,17 +35,17 @@ void VerifyMeshInvariants(const atrium::GenieMeshInput& in, atrium::GenieDirecti
 {
     const atrium::GenieMeshOutput mesh = atrium::BuildGenieMesh(in);
     if (mesh.degenerate) {
-        Require(mesh.vertices.empty() && mesh.indices.empty(), "degenerate mesh must emit empty buffers");
+        EXPECT_TRUE(mesh.vertices.empty() && mesh.indices.empty()) << "degenerate mesh must emit empty buffers";
         return;
     }
 
     const int cols = std::clamp(in.cols, 1, 128);
     const int rows = std::clamp(in.rows, 1, 256);
     const size_t stride = static_cast<size_t>(cols) + 1;
-    Require(mesh.vertices.size() == stride * (static_cast<size_t>(rows) + 1), label);
-    Require(mesh.indices.size() == static_cast<size_t>(rows) * static_cast<size_t>(cols) * 6, label);
+    ASSERT_EQ(mesh.vertices.size(), stride * (static_cast<size_t>(rows) + 1)) << label;
+    ASSERT_EQ(mesh.indices.size(), static_cast<size_t>(rows) * static_cast<size_t>(cols) * 6) << label;
     for (const uint16_t idx : mesh.indices)
-        Require(idx < mesh.vertices.size(), label);
+        EXPECT_LT(idx, mesh.vertices.size()) << label;
 
     const float uMin = static_cast<float>(in.padPx) / static_cast<float>(in.texWidth) - 1e-5f;
     const float uMax = static_cast<float>(in.padPx + in.picWidth) / static_cast<float>(in.texWidth) + 1e-5f;
@@ -83,27 +74,27 @@ void VerifyMeshInvariants(const atrium::GenieMeshInput& in, atrium::GenieDirecti
     for (int r = 0; r <= rows; ++r) {
         const float rowA = toAxial(mesh.vertices[static_cast<size_t>(r) * stride]);
         if (r > 0)
-            Require(rowA >= prevRowA - 1e-3f, label);
+            EXPECT_GE(rowA, prevRowA - 1e-3f) << label;
         prevRowA = rowA;
 
         float prevB = -std::numeric_limits<float>::infinity();
         for (int c = 0; c <= cols; ++c) {
             const atrium::GenieVertex& vtx = mesh.vertices[static_cast<size_t>(r) * stride + static_cast<size_t>(c)];
-            Require(std::isfinite(vtx.x) && std::isfinite(vtx.y) && std::isfinite(vtx.u) && std::isfinite(vtx.v), label);
-            Require(std::isfinite(vtx.edgeU) && std::isfinite(vtx.edgeV) && std::isfinite(vtx.clipSignedPx), label);
-            Require(vtx.u >= 0.0f && vtx.u <= 1.0f && vtx.v >= 0.0f && vtx.v <= 1.0f, label);
-            Require(vtx.u >= uMin && vtx.u <= uMax && vtx.v >= vMin && vtx.v <= vMax, label);
-            Require(vtx.edgeU >= -1e-5f && vtx.edgeU <= 1.0f + 1e-5f, label);
-            Require(vtx.edgeV >= -1e-5f && vtx.edgeV <= 1.0f + 1e-5f, label);
+            EXPECT_TRUE(std::isfinite(vtx.x) && std::isfinite(vtx.y) && std::isfinite(vtx.u) && std::isfinite(vtx.v)) << label;
+            EXPECT_TRUE(std::isfinite(vtx.edgeU) && std::isfinite(vtx.edgeV) && std::isfinite(vtx.clipSignedPx)) << label;
+            EXPECT_TRUE(vtx.u >= 0.0f && vtx.u <= 1.0f && vtx.v >= 0.0f && vtx.v <= 1.0f) << label;
+            EXPECT_TRUE(vtx.u >= uMin && vtx.u <= uMax && vtx.v >= vMin && vtx.v <= vMax) << label;
+            EXPECT_TRUE(vtx.edgeU >= -1e-5f && vtx.edgeU <= 1.0f + 1e-5f) << label;
+            EXPECT_TRUE(vtx.edgeV >= -1e-5f && vtx.edgeV <= 1.0f + 1e-5f) << label;
             const float b = toCross(vtx);
             if (c > 0)
-                Require(b >= prevB - 1e-3f, label);
+                EXPECT_GE(b, prevB - 1e-3f) << label;
             prevB = b;
         }
     }
 }
 
-void TestGenieMeshInvariants()
+TEST(GenieMeshTest, GenieMeshInvariants)
 {
     struct Case {
         atrium::GenieDirection dir;
@@ -127,7 +118,7 @@ void TestGenieMeshInvariants()
     }};
 
     for (const Case& c : cases) {
-        Require(atrium::InferGenieDirection(c.from, c.to) == c.dir, "InferGenieDirection mismatch");
+        EXPECT_EQ(atrium::InferGenieDirection(c.from, c.to), c.dir) << "InferGenieDirection mismatch";
         for (int step = 0; step <= 40; ++step) {
             atrium::GenieMeshInput in;
             in.fromRect = c.from;
@@ -153,12 +144,13 @@ void TestGenieMeshInvariants()
     overlap.texHeight = 954;
     overlap.t = 0.0f;
     const atrium::GenieMeshOutput overlapMesh = atrium::BuildGenieMesh(overlap);
-    Require(!overlapMesh.degenerate, "overlapped mesh at t=0 must not be degenerate");
-    Require(overlapMesh.vertices.front().clipSignedPx > 0.0f, "top row must be >= 0 before Dock icon line");
-    Require(overlapMesh.vertices.back().clipSignedPx < 0.0f, "bottom row past Dock icon line must be < 0 for SV_ClipDistance0");
+    ASSERT_FALSE(overlapMesh.degenerate) << "overlapped mesh at t=0 must not be degenerate";
+    ASSERT_FALSE(overlapMesh.vertices.empty()) << "overlapped mesh must emit vertices";
+    EXPECT_GT(overlapMesh.vertices.front().clipSignedPx, 0.0f) << "top row must be >= 0 before Dock icon line";
+    EXPECT_LT(overlapMesh.vertices.back().clipSignedPx, 0.0f) << "bottom row past Dock icon line must be < 0 for SV_ClipDistance0";
 }
 
-void TestDegenerateTailGuard()
+TEST(GenieMeshTest, DegenerateTailGuard)
 {
     atrium::GenieMeshInput base;
     base.fromRect = {200, 100, 800, 600};
@@ -170,50 +162,50 @@ void TestDegenerateTailGuard()
     base.texHeight = 504;
 
     base.t = 1.0f;
-    Require(atrium::BuildGenieMesh(base).degenerate, "t=1.0 trailing tail must be degenerate");
+    EXPECT_TRUE(atrium::BuildGenieMesh(base).degenerate) << "t=1.0 trailing tail must be degenerate";
 
     base.t = 0.999f;
-    Require(atrium::BuildGenieMesh(base).degenerate, "sub-2px trailing tail at t=0.999 must be degenerate");
+    EXPECT_TRUE(atrium::BuildGenieMesh(base).degenerate) << "sub-2px trailing tail at t=0.999 must be degenerate";
 
     base.t = 0.0f;
     base.fromRect = {200, 100, 201, 200};
-    Require(atrium::BuildGenieMesh(base).degenerate, "<2px wide window must be degenerate");
+    EXPECT_TRUE(atrium::BuildGenieMesh(base).degenerate) << "<2px wide window must be degenerate";
 
     base.fromRect = {200, 100, 800, 600};
     base.t = std::numeric_limits<float>::quiet_NaN();
-    Require(atrium::BuildGenieMesh(base).degenerate, "NaN t must be degenerate");
+    EXPECT_TRUE(atrium::BuildGenieMesh(base).degenerate) << "NaN t must be degenerate";
 }
 
-void TestTightFlightBounds()
+TEST(GenieMeshTest, TightFlightBounds)
 {
     const RECT virtualScreen{-3840, 0, 3840, 2160}; // Dual 4K monitors
     const std::array<RECT, 2> flightRects = {{{100, 120, 900, 720}, {460, 1010, 520, 1070}}};
     const RECT tight = atrium::ComputeTightFlightBounds(flightRects, virtualScreen, 8);
-    Require(tight.left == 92 && tight.top == 112 && tight.right == 908 && tight.bottom == 1078, "tight bounds must equal union + padPx");
+    EXPECT_TRUE(tight.left == 92 && tight.top == 112 && tight.right == 908 && tight.bottom == 1078) << "tight bounds must equal union + padPx";
     const int64_t tightArea = static_cast<int64_t>(tight.right - tight.left) * (tight.bottom - tight.top);
     const int64_t monitorArea = static_cast<int64_t>(virtualScreen.right - virtualScreen.left) * (virtualScreen.bottom - virtualScreen.top);
-    Require(tightArea < monitorArea / 4, "tight flight bounds must be much smaller than dual-4K monitor union");
+    EXPECT_LT(tightArea, monitorArea / 4) << "tight flight bounds must be much smaller than dual-4K monitor union";
 
     // Clamping at monitor edges
     const std::array<RECT, 2> edgeRects = {{{-3838, -10, -3500, 400}, {-3700, 2140, -3640, 2170}}};
     const RECT clamped = atrium::ComputeTightFlightBounds(edgeRects, virtualScreen, 12);
-    Require(clamped.left == -3840 && clamped.top == 0 && clamped.right == -3488 && clamped.bottom == 2160, "bounds must clamp cleanly to monitor union");
+    EXPECT_TRUE(clamped.left == -3840 && clamped.top == 0 && clamped.right == -3488 && clamped.bottom == 2160) << "bounds must clamp cleanly to monitor union";
 
     // Empty / offscreen cases
     const RECT emptyBounds = atrium::ComputeTightFlightBounds({}, virtualScreen, 8);
-    Require(IsRectEmpty(&emptyBounds), "empty rect span must return empty RECT");
+    EXPECT_TRUE(IsRectEmpty(&emptyBounds)) << "empty rect span must return empty RECT";
     const std::array<RECT, 1> offscreen = {{{5000, 5000, 5200, 5200}}};
     const RECT offBounds = atrium::ComputeTightFlightBounds(offscreen, virtualScreen, 8);
-    Require(IsRectEmpty(&offBounds), "completely offscreen flight must return empty RECT");
+    EXPECT_TRUE(IsRectEmpty(&offBounds)) << "completely offscreen flight must return empty RECT";
 }
 
-void TestWindowPictureCache()
+TEST(GenieMeshTest, WindowPictureCache)
 {
     auto picA = MakeTestPicture(20, 20); // 24*24*4 = 2304 bytes
     auto picB = MakeTestPicture(20, 20);
     auto picC = MakeTestPicture(20, 20);
     const size_t entryBytes = picA->image.ByteSize();
-    Require(entryBytes == 2304, "unexpected test picture byte size");
+    ASSERT_EQ(entryBytes, 2304u) << "unexpected test picture byte size";
 
     const HWND wA = FakeHwnd(0x101);
     const HWND wB = FakeHwnd(0x102);
@@ -222,62 +214,62 @@ void TestWindowPictureCache()
     const FILETIME ft2{200, 1};
 
     atrium::WindowPictureCache cache(entryBytes * 2);
-    Require(atrium::WindowPictureCache::kDefaultMaxBytes == 64ULL * 1024ULL * 1024ULL, "default cache budget must be 64 MiB");
+    EXPECT_EQ(atrium::WindowPictureCache::kDefaultMaxBytes, 64ULL * 1024ULL * 1024ULL) << "default cache budget must be 64 MiB";
 
-    Require(cache.Put({wA, 10, ft1, 1}, {0, 0, 20, 20}, picA), "wA Put within budget must succeed");
-    Require(cache.TotalBytes() <= cache.MaxBytes(), "TotalBytes must remain <= MaxBytes");
-    Require(cache.Put({wB, 20, ft1, 1}, {0, 0, 20, 20}, picB), "wB Put within budget must succeed");
-    Require(cache.Count() == 2 && cache.TotalBytes() == entryBytes * 2 && cache.TotalBytes() <= cache.MaxBytes(), "cache holds 2 entries within budget");
+    EXPECT_TRUE(cache.Put({wA, 10, ft1, 1}, {0, 0, 20, 20}, picA)) << "wA Put within budget must succeed";
+    EXPECT_LE(cache.TotalBytes(), cache.MaxBytes()) << "TotalBytes must remain <= MaxBytes";
+    EXPECT_TRUE(cache.Put({wB, 20, ft1, 1}, {0, 0, 20, 20}, picB)) << "wB Put within budget must succeed";
+    EXPECT_TRUE(cache.Count() == 2 && cache.TotalBytes() == entryBytes * 2 && cache.TotalBytes() <= cache.MaxBytes()) << "cache holds 2 entries within budget";
 
     // Touch wA so wB becomes LRU, then insert wC -> wB must be evicted.
-    Require(cache.Find(wA, 10, ft1, 1) != nullptr, "wA hit expected");
-    Require(cache.Put({wC, 30, ft1, 1}, {0, 0, 20, 20}, picC), "wC Put within budget must succeed");
-    Require(cache.Count() == 2 && cache.TotalBytes() == entryBytes * 2 && cache.TotalBytes() <= cache.MaxBytes(),
-            "LRU eviction must keep total bytes within budget");
-    Require(cache.Find(wB, 20, ft1, 1) == nullptr, "wB (LRU) must be evicted");
-    Require(cache.Find(wA, 10, ft1, 1) != nullptr && cache.Find(wC, 30, ft1, 1) != nullptr, "wA and wC must remain cached");
+    EXPECT_NE(cache.Find(wA, 10, ft1, 1), nullptr) << "wA hit expected";
+    EXPECT_TRUE(cache.Put({wC, 30, ft1, 1}, {0, 0, 20, 20}, picC)) << "wC Put within budget must succeed";
+    EXPECT_TRUE(cache.Count() == 2 && cache.TotalBytes() == entryBytes * 2 && cache.TotalBytes() <= cache.MaxBytes())
+        << "LRU eviction must keep total bytes within budget";
+    EXPECT_EQ(cache.Find(wB, 20, ft1, 1), nullptr) << "wB (LRU) must be evicted";
+    EXPECT_TRUE(cache.Find(wA, 10, ft1, 1) != nullptr && cache.Find(wC, 30, ft1, 1) != nullptr) << "wA and wC must remain cached";
 
     // Minimum generation check does not hit stale generation.
-    Require(cache.Find(wA, 10, ft1, 2) == nullptr, "older generation must not satisfy higher minGeneration");
+    EXPECT_EQ(cache.Find(wA, 10, ft1, 2), nullptr) << "older generation must not satisfy higher minGeneration";
 
     // Recycled HWND with different PID or creationTime invalidates & erases stale entry.
-    Require(cache.Find(wA, 99, ft1, 1) == nullptr, "mismatched PID must invalidate recycled HWND");
-    Require(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes(), "invalidated recycled HWND must be erased");
-    Require(!cache.Touch(wC, 30, ft2), "mismatched creationTime must invalidate recycled HWND");
-    Require(cache.Count() == 0 && cache.TotalBytes() == 0 && cache.TotalBytes() <= cache.MaxBytes(), "invalidated creationTime entry must be erased");
+    EXPECT_EQ(cache.Find(wA, 99, ft1, 1), nullptr) << "mismatched PID must invalidate recycled HWND";
+    EXPECT_TRUE(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes()) << "invalidated recycled HWND must be erased";
+    EXPECT_FALSE(cache.Touch(wC, 30, ft2)) << "mismatched creationTime must invalidate recycled HWND";
+    EXPECT_TRUE(cache.Count() == 0 && cache.TotalBytes() == 0 && cache.TotalBytes() <= cache.MaxBytes()) << "invalidated creationTime entry must be erased";
 
     // Hard budget enforcement: single entry larger than MaxBytes is refused without dropping existing entries.
     auto huge = MakeTestPicture(60, 60);
-    Require(huge->image.ByteSize() > cache.MaxBytes(), "test oversized picture must exceed cache MaxBytes");
-    Require(cache.Put({wA, 10, ft1, 1}, {}, picA), "wA Put within budget must succeed");
-    Require(!cache.Put({wB, 20, ft1, 1}, {}, huge), "oversized entry (> MaxBytes) must be refused");
-    Require(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes(),
-            "refused oversized entry must preserve existing valid entries and hard budget");
-    Require(cache.Find(wA, 10, ft1, 1) != nullptr && cache.Find(wB, 20, ft1, 1) == nullptr,
-            "existing valid entry remains cached and oversized entry is absent");
-    Require(!cache.Put({wA, 10, ft1, 2}, {}, huge), "oversized replacement for existing HWND must also be refused");
-    Require(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes(),
-            "refused oversized replacement must preserve TotalBytes <= MaxBytes");
+    EXPECT_GT(huge->image.ByteSize(), cache.MaxBytes()) << "test oversized picture must exceed cache MaxBytes";
+    EXPECT_TRUE(cache.Put({wA, 10, ft1, 1}, {}, picA)) << "wA Put within budget must succeed";
+    EXPECT_FALSE(cache.Put({wB, 20, ft1, 1}, {}, huge)) << "oversized entry (> MaxBytes) must be refused";
+    EXPECT_TRUE(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes())
+        << "refused oversized entry must preserve existing valid entries and hard budget";
+    EXPECT_TRUE(cache.Find(wA, 10, ft1, 1) != nullptr && cache.Find(wB, 20, ft1, 1) == nullptr)
+        << "existing valid entry remains cached and oversized entry is absent";
+    EXPECT_FALSE(cache.Put({wA, 10, ft1, 2}, {}, huge)) << "oversized replacement for existing HWND must also be refused";
+    EXPECT_TRUE(cache.Count() == 1 && cache.TotalBytes() == entryBytes && cache.TotalBytes() <= cache.MaxBytes())
+        << "refused oversized replacement must preserve TotalBytes <= MaxBytes";
 
     cache.SetMaxBytes(entryBytes / 2);
-    Require(cache.Count() == 0 && cache.TotalBytes() == 0 && cache.TotalBytes() <= cache.MaxBytes(),
-            "SetMaxBytes below existing entry size must evict to satisfy TotalBytes <= MaxBytes");
+    EXPECT_TRUE(cache.Count() == 0 && cache.TotalBytes() == 0 && cache.TotalBytes() <= cache.MaxBytes())
+        << "SetMaxBytes below existing entry size must evict to satisfy TotalBytes <= MaxBytes";
     cache.SetMaxBytes(0);
-    Require(cache.Count() == 0 && cache.TotalBytes() == 0 && !cache.Put({wA, 10, ft1, 1}, {}, picA), "SetMaxBytes(0) clears all and refuses Put");
+    EXPECT_TRUE(cache.Count() == 0 && cache.TotalBytes() == 0 && !cache.Put({wA, 10, ft1, 1}, {}, picA)) << "SetMaxBytes(0) clears all and refuses Put";
 
     // QueryWindowSnapshotKey checks live valid vs invalid HWNDs.
     HWND msgWin = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
-    Require(msgWin != nullptr, "CreateWindowExW failed");
+    ASSERT_NE(msgWin, nullptr) << "CreateWindowExW failed";
     atrium::WindowSnapshotKey queried{};
-    Require(atrium::QueryWindowSnapshotKey(msgWin, 7, queried), "QueryWindowSnapshotKey must succeed for live HWND");
-    Require(queried.window == msgWin && queried.pid == GetCurrentProcessId() && queried.generation == 7, "queried key metadata mismatch");
-    Require(queried.creationTime.dwLowDateTime != 0 || queried.creationTime.dwHighDateTime != 0, "queried creationTime must be populated");
+    EXPECT_TRUE(atrium::QueryWindowSnapshotKey(msgWin, 7, queried)) << "QueryWindowSnapshotKey must succeed for live HWND";
+    EXPECT_TRUE(queried.window == msgWin && queried.pid == GetCurrentProcessId() && queried.generation == 7) << "queried key metadata mismatch";
+    EXPECT_TRUE(queried.creationTime.dwLowDateTime != 0 || queried.creationTime.dwHighDateTime != 0) << "queried creationTime must be populated";
     DestroyWindow(msgWin);
-    Require(!atrium::QueryWindowSnapshotKey(nullptr, 1, queried), "null HWND must return false");
-    Require(!atrium::QueryWindowSnapshotKey(FakeHwnd(0xDEAD), 1, queried), "invalid HWND must return false");
+    EXPECT_FALSE(atrium::QueryWindowSnapshotKey(nullptr, 1, queried)) << "null HWND must return false";
+    EXPECT_FALSE(atrium::QueryWindowSnapshotKey(FakeHwnd(0xDEAD), 1, queried)) << "invalid HWND must return false";
 }
 
-void TestGenieFlightStateMachine()
+TEST(GenieMeshTest, GenieFlightStateMachine)
 {
     const HWND w1 = FakeHwnd(0x5001);
     const HWND w2 = FakeHwnd(0x5002);
@@ -287,15 +279,15 @@ void TestGenieFlightStateMachine()
         atrium::GenieFlightStateMachine sm;
         int minCount = 0;
         const uint64_t id = sm.BeginMinimize(w1, 100.0, [&] { ++minCount; }, true);
-        Require(sm.Tick(110.0).empty() && minCount == 0, "CoverWait must hold minimize before cover frame or cover timeout");
+        EXPECT_TRUE(sm.Tick(110.0).empty() && minCount == 0) << "CoverWait must hold minimize before cover frame or cover timeout";
         sm.NotifyCoverPresented(id, 116.0);
         auto due = sm.Tick(116.0);
-        Require(due.size() == 1, "CoverPresented must release minimize callback once");
+        EXPECT_EQ(due.size(), 1u) << "CoverPresented must release minimize callback once";
         for (const auto& fn : due)
             fn();
-        Require(minCount == 1, "minimize callback must run strictly once");
-        Require(sm.Tick(200.0).empty() && minCount == 1, "no duplicate minimize callback");
-        Require(sm.Tick(116.0 + atrium::kGenieFlightMs).empty() && sm.Empty(), "minimize flight completes at flightMs");
+        EXPECT_EQ(minCount, 1) << "minimize callback must run strictly once";
+        EXPECT_TRUE(sm.Tick(200.0).empty() && minCount == 1) << "no duplicate minimize callback";
+        EXPECT_TRUE(sm.Tick(116.0 + atrium::kGenieFlightMs).empty() && sm.Empty()) << "minimize flight completes at flightMs";
     }
 
     // 2. CoverTimeout fires minimize strictly once even if cover never presents.
@@ -303,12 +295,12 @@ void TestGenieFlightStateMachine()
         atrium::GenieFlightStateMachine sm;
         int minCount = 0;
         sm.BeginMinimize(w1, 10.0, [&] { ++minCount; }, true);
-        Require(sm.Tick(9.0 + atrium::kGenieCoverTimeoutMs).empty(), "before cover timeout minimize stays held");
+        EXPECT_TRUE(sm.Tick(9.0 + atrium::kGenieCoverTimeoutMs).empty()) << "before cover timeout minimize stays held";
         auto due = sm.Tick(10.0 + atrium::kGenieCoverTimeoutMs);
-        Require(due.size() == 1, "cover timeout must emit minimize callback");
+        EXPECT_EQ(due.size(), 1u) << "cover timeout must emit minimize callback";
         for (const auto& fn : due)
             fn();
-        Require(minCount == 1, "timeout minimize runs strictly once");
+        EXPECT_EQ(minCount, 1) << "timeout minimize runs strictly once";
     }
 
     // 3. Restore flow: pours out, fires restore once, waits for restoreObserved or bounded max hold, dissolves.
@@ -316,22 +308,26 @@ void TestGenieFlightStateMachine()
         atrium::GenieFlightStateMachine sm;
         int resCount = 0;
         const uint64_t id = sm.BeginRestore(w1, 0.0, [&] { ++resCount; });
-        Require(sm.Tick(280.0).empty() && resCount == 0, "restore callback stays pending while pouring out");
+        EXPECT_TRUE(sm.Tick(280.0).empty() && resCount == 0) << "restore callback stays pending while pouring out";
         auto due = sm.Tick(atrium::kGenieFlightMs);
-        Require(due.size() == 1, "restore callback due when pour finishes");
+        EXPECT_EQ(due.size(), 1u) << "restore callback due when pour finishes";
         for (const auto& fn : due)
             fn();
-        Require(resCount == 1, "restore callback runs strictly once");
-        Require(!sm.ActiveFrames().empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::RestoreHolding, "enters RestoreHolding");
+        EXPECT_EQ(resCount, 1) << "restore callback runs strictly once";
+        ASSERT_FALSE(sm.ActiveFrames().empty()) << "enters RestoreHolding";
+        EXPECT_EQ(sm.ActiveFrames()[0].phase, atrium::GenieFlightPhase::RestoreHolding) << "enters RestoreHolding";
 
         const double seen = atrium::kGenieFlightMs + 20.0, settled = seen + atrium::kGenieRestoreSettleMs;
         sm.NotifyRestoreContentObserved(id, seen);
-        Require(sm.Tick(seen).empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::RestoreHolding,
-                "content observed still holds the picture while the window draws its first frames");
-        Require(sm.Tick(settled - 1.0).empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::RestoreHolding, "holds until settled");
-        Require(sm.Tick(settled).empty(), "transitions to Dissolving once settled");
-        Require(!sm.ActiveFrames().empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::Dissolving, "in Dissolving phase");
-        Require(sm.Tick(settled + atrium::kGenieDissolveMs).empty() && sm.Empty(), "completes after dissolveMs");
+        EXPECT_TRUE(sm.Tick(seen).empty()) << "content observed still holds the picture while the window draws its first frames";
+        ASSERT_FALSE(sm.ActiveFrames().empty());
+        EXPECT_EQ(sm.ActiveFrames()[0].phase, atrium::GenieFlightPhase::RestoreHolding)
+            << "content observed still holds the picture while the window draws its first frames";
+        EXPECT_TRUE(sm.Tick(settled - 1.0).empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::RestoreHolding) << "holds until settled";
+        EXPECT_TRUE(sm.Tick(settled).empty()) << "transitions to Dissolving once settled";
+        ASSERT_FALSE(sm.ActiveFrames().empty()) << "in Dissolving phase";
+        EXPECT_EQ(sm.ActiveFrames()[0].phase, atrium::GenieFlightPhase::Dissolving) << "in Dissolving phase";
+        EXPECT_TRUE(sm.Tick(settled + atrium::kGenieDissolveMs).empty() && sm.Empty()) << "completes after dissolveMs";
     }
 
     // 3b. A window seen late never holds past the max hold.
@@ -341,8 +337,12 @@ void TestGenieFlightStateMachine()
         sm.Tick(atrium::kGenieFlightMs);
         const double maxEnd = atrium::kGenieFlightMs + atrium::kGenieRestoreMaxHoldMs;
         sm.NotifyRestoreContentObserved(id, maxEnd - 10.0);
-        Require(sm.Tick(maxEnd - 1.0).empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::RestoreHolding, "late content still holding");
-        Require(sm.Tick(maxEnd).empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::Dissolving, "settle is capped by the max hold");
+        EXPECT_TRUE(sm.Tick(maxEnd - 1.0).empty()) << "late content still holding";
+        ASSERT_FALSE(sm.ActiveFrames().empty()) << "late content still holding";
+        EXPECT_EQ(sm.ActiveFrames()[0].phase, atrium::GenieFlightPhase::RestoreHolding) << "late content still holding";
+        EXPECT_TRUE(sm.Tick(maxEnd).empty()) << "settle is capped by the max hold";
+        ASSERT_FALSE(sm.ActiveFrames().empty()) << "settle is capped by the max hold";
+        EXPECT_EQ(sm.ActiveFrames()[0].phase, atrium::GenieFlightPhase::Dissolving) << "settle is capped by the max hold";
     }
 
     // 4. Bounded restore max-hold fallback when content-ready is never observed.
@@ -352,10 +352,11 @@ void TestGenieFlightStateMachine()
         sm.BeginRestore(w1, 0.0, [&] { ++resCount; });
         for (const auto& fn : sm.Tick(atrium::kGenieFlightMs))
             fn();
-        Require(resCount == 1, "restore called once");
-        Require(sm.Tick(atrium::kGenieFlightMs + atrium::kGenieRestoreMaxHoldMs).empty(), "max hold transitions to Dissolving");
-        Require(!sm.ActiveFrames().empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::Dissolving, "dissolving after bounded max hold");
-        Require(sm.Tick(atrium::kGenieFlightMs + atrium::kGenieRestoreMaxHoldMs + atrium::kGenieDissolveMs).empty() && sm.Empty(), "completes cleanly");
+        EXPECT_EQ(resCount, 1) << "restore called once";
+        EXPECT_TRUE(sm.Tick(atrium::kGenieFlightMs + atrium::kGenieRestoreMaxHoldMs).empty()) << "max hold transitions to Dissolving";
+        ASSERT_FALSE(sm.ActiveFrames().empty()) << "dissolving after bounded max hold";
+        EXPECT_EQ(sm.ActiveFrames()[0].phase, atrium::GenieFlightPhase::Dissolving) << "dissolving after bounded max hold";
+        EXPECT_TRUE(sm.Tick(atrium::kGenieFlightMs + atrium::kGenieRestoreMaxHoldMs + atrium::kGenieDissolveMs).empty() && sm.Empty()) << "completes cleanly";
     }
 
     // 5. CancelOnDeviceLost & DrainOnShutdown guarantee zero lost callbacks for valid windows and no double-calls.
@@ -368,15 +369,35 @@ void TestGenieFlightStateMachine()
         sm.BeginRestore(w1, 0.0, [&] { ++resCalls; });
         sm.BeginRestore(w2, 0.0, [&] { ++deadCalls; });
         auto drained = sm.CancelOnDeviceLost([&](HWND h) { return h == w1; });
-        Require(sm.Empty() && drained.size() == 2, "CancelOnDeviceLost collects valid pending minimize and restore");
+        EXPECT_TRUE(sm.Empty() && drained.size() == 2) << "CancelOnDeviceLost collects valid pending minimize and restore";
         for (const auto& fn : drained)
             fn();
-        Require(minCalls == 1 && resCalls == 1 && deadCalls == 0, "valid callbacks invoked once, invalid window skipped");
-        Require(sm.DrainOnShutdown([&](HWND) { return true; }).empty(), "subsequent DrainOnShutdown is idempotent");
+        EXPECT_TRUE(minCalls == 1 && resCalls == 1 && deadCalls == 0) << "valid callbacks invoked once, invalid window skipped";
+        EXPECT_TRUE(sm.DrainOnShutdown([&](HWND) { return true; }).empty()) << "subsequent DrainOnShutdown is idempotent";
+    }
+
+    // 6. Quick clicks (#300): a restore while the window's minimize flies turns it back from where it is; a
+    // restore while one pours out starts no second flight.
+    {
+        atrium::GenieFlightStateMachine sm({.flightMs = 400.0});
+        int resCalls = 0;
+        const uint64_t id = sm.BeginMinimize(w1, 0.0, nullptr, false);
+        sm.Tick(100.0);
+        EXPECT_TRUE(sm.TurnsBack(w1) && !sm.TurnsBack(w2)) << "a flying minimize can turn back";
+        EXPECT_TRUE(sm.BeginRestore(w1, 100.0, [&] { ++resCalls; }) == id && sm.Count() == 1) << "the restore turns the minimize back, no second flight";
+        sm.Tick(100.0);
+        const auto turned = sm.ActiveFrames();
+        ASSERT_EQ(turned.size(), 1u) << "it pours out from where the minimize was";
+        EXPECT_TRUE(turned[0].isRestore && turned[0].phase == atrium::GenieFlightPhase::PouringOut && std::abs(turned[0].meshT - 0.25f) < 0.01f)
+            << "it pours out from where the minimize was";
+        EXPECT_TRUE(sm.BeginRestore(w1, 150.0, [&] { ++resCalls; }) == id && sm.Count() == 1) << "a second restore while pouring out starts none";
+        for (const auto& fn : sm.Tick(200.0))
+            fn();
+        EXPECT_EQ(resCalls, 1) << "the window comes up once, as the turned flight lands";
     }
 }
 
-void TestGenieSceneEvaluation()
+TEST(GenieMeshTest, GenieSceneEvaluation)
 {
     auto pic = MakeTestPicture(400, 300);
     atrium::GenieFlightDraw draw;
@@ -393,7 +414,7 @@ void TestGenieSceneEvaluation()
     draw.phaseStartMs = 1000.0;
     {
         const auto ev = atrium::EvaluateGenieFlightAt(draw, 1020.0);
-        Require(ev.meshT == 0.0f && ev.opacity == 1.0f && !ev.animating && !ev.pourFinished, "CoverWait evaluation mismatch");
+        EXPECT_TRUE(ev.meshT == 0.0f && ev.opacity == 1.0f && !ev.animating && !ev.pourFinished) << "CoverWait evaluation mismatch";
     }
 
     // Flying: animates t=0..1 over flightMs, fades tail after 0.86.
@@ -401,9 +422,9 @@ void TestGenieSceneEvaluation()
     draw.phaseStartMs = 1000.0;
     {
         const auto mid = atrium::EvaluateGenieFlightAt(draw, 1000.0 + 0.5 * atrium::kGenieFlightMs);
-        Require(std::abs(mid.meshT - 0.5f) < 1e-4f && mid.opacity == 1.0f && mid.animating && !mid.pourFinished, "Flying midpoint evaluation mismatch");
+        EXPECT_TRUE(std::abs(mid.meshT - 0.5f) < 1e-4f && mid.opacity == 1.0f && mid.animating && !mid.pourFinished) << "Flying midpoint evaluation mismatch";
         const auto end = atrium::EvaluateGenieFlightAt(draw, 1000.0 + atrium::kGenieFlightMs);
-        Require(end.meshT == 1.0f && end.opacity == 0.0f && !end.animating, "Flying end evaluation mismatch");
+        EXPECT_TRUE(end.meshT == 1.0f && end.opacity == 0.0f && !end.animating) << "Flying end evaluation mismatch";
     }
 
     // PouringOut: animates t=1..0 and signals pourFinished when elapsed >= flightMs.
@@ -411,16 +432,17 @@ void TestGenieSceneEvaluation()
     draw.phaseStartMs = 2000.0;
     {
         const auto mid = atrium::EvaluateGenieFlightAt(draw, 2000.0 + 0.5 * atrium::kGenieFlightMs);
-        Require(std::abs(mid.meshT - 0.5f) < 1e-4f && mid.animating && !mid.pourFinished, "PouringOut midpoint evaluation mismatch");
+        EXPECT_TRUE(std::abs(mid.meshT - 0.5f) < 1e-4f && mid.animating && !mid.pourFinished) << "PouringOut midpoint evaluation mismatch";
         const auto landed = atrium::EvaluateGenieFlightAt(draw, 2000.0 + atrium::kGenieFlightMs);
-        Require(landed.meshT == 0.0f && landed.opacity == 1.0f && !landed.animating && landed.pourFinished, "PouringOut landing must signal pourFinished");
+        EXPECT_TRUE(landed.meshT == 0.0f && landed.opacity == 1.0f && !landed.animating && landed.pourFinished)
+            << "PouringOut landing must signal pourFinished";
     }
 
     // RestoreHolding: static opaque hold.
     draw.phase = atrium::GenieFlightPhase::RestoreHolding;
     {
         const auto hold = atrium::EvaluateGenieFlightAt(draw, 3000.0);
-        Require(hold.meshT == 0.0f && hold.opacity == 1.0f && !hold.animating && !hold.pourFinished, "RestoreHolding evaluation mismatch");
+        EXPECT_TRUE(hold.meshT == 0.0f && hold.opacity == 1.0f && !hold.animating && !hold.pourFinished) << "RestoreHolding evaluation mismatch";
     }
 
     // Dissolving: fades opacity 1..0 over dissolveMs.
@@ -428,9 +450,9 @@ void TestGenieSceneEvaluation()
     draw.phaseStartMs = 3000.0;
     {
         const auto mid = atrium::EvaluateGenieFlightAt(draw, 3000.0 + 0.5 * atrium::kGenieDissolveMs);
-        Require(mid.meshT == 0.0f && mid.opacity > 0.4f && mid.opacity < 0.6f && mid.animating, "Dissolving midpoint evaluation mismatch");
+        EXPECT_TRUE(mid.meshT == 0.0f && mid.opacity > 0.4f && mid.opacity < 0.6f && mid.animating) << "Dissolving midpoint evaluation mismatch";
         const auto done = atrium::EvaluateGenieFlightAt(draw, 3000.0 + atrium::kGenieDissolveMs);
-        Require(done.meshT == 0.0f && done.opacity == 0.0f && !done.animating, "Dissolving end evaluation mismatch");
+        EXPECT_TRUE(done.meshT == 0.0f && done.opacity == 0.0f && !done.animating) << "Dissolving end evaluation mismatch";
     }
 
     // GenieSceneSnapshot builds tight overlay bounds across concurrent flights.
@@ -440,11 +462,11 @@ void TestGenieSceneEvaluation()
     const std::array<RECT, 4> rects = {draw.fromRect, draw.toRect, {700, 120, 1200, 620}, {900, 1010, 950, 1060}};
     scene.overlayBounds = atrium::ComputeTightFlightBounds(rects, {0, 0, 1920, 1080}, 8);
     scene.flights.push_back(draw);
-    Require(scene.overlayBounds.left == 92 && scene.overlayBounds.top == 92 && scene.overlayBounds.right == 1208 && scene.overlayBounds.bottom == 1068,
-            "GenieSceneSnapshot tight overlay bounds mismatch");
+    EXPECT_TRUE(scene.overlayBounds.left == 92 && scene.overlayBounds.top == 92 && scene.overlayBounds.right == 1208 && scene.overlayBounds.bottom == 1068)
+        << "GenieSceneSnapshot tight overlay bounds mismatch";
 }
 
-void TestSnapshotMatchesLiveIdentity()
+TEST(GenieMeshTest, SnapshotMatchesLiveIdentity)
 {
     const HWND w1 = FakeHwnd(0x2001);
     const HWND w2 = FakeHwnd(0x2002);
@@ -452,15 +474,16 @@ void TestSnapshotMatchesLiveIdentity()
     const FILETIME ft2{2000, 2};
 
     const atrium::WindowSnapshotKey captured{w1, 4242, ft1, 0};
-    Require(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4242, ft1, 9}), "matching HWND, PID, and creationTime must pass regardless of generation");
-    Require(!atrium::SnapshotMatchesLiveIdentity({w1, 0, ft1, 0}, {w1, 4242, ft1, 1}), "uncaptured key (pid == 0) must be rejected");
-    Require(!atrium::SnapshotMatchesLiveIdentity(captured, {w1, 0, ft1, 1}), "invalid live key (pid == 0) must be rejected");
-    Require(!atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4243, ft1, 1}), "recycled HWND with different PID must be rejected");
-    Require(!atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4242, ft2, 1}), "recycled HWND with same PID and different creationTime must be rejected");
-    Require(!atrium::SnapshotMatchesLiveIdentity(captured, {w2, 4242, ft1, 1}), "mismatched non-null HWND must be rejected");
+    EXPECT_TRUE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4242, ft1, 9})) << "matching HWND, PID, and creationTime must pass regardless of generation";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity({w1, 0, ft1, 0}, {w1, 4242, ft1, 1})) << "uncaptured key (pid == 0) must be rejected";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 0, ft1, 1})) << "invalid live key (pid == 0) must be rejected";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4243, ft1, 1})) << "recycled HWND with different PID must be rejected";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w1, 4242, ft2, 1}))
+        << "recycled HWND with same PID and different creationTime must be rejected";
+    EXPECT_FALSE(atrium::SnapshotMatchesLiveIdentity(captured, {w2, 4242, ft1, 1})) << "mismatched non-null HWND must be rejected";
 }
 
-void TestHardwareFlightLaunchFallback()
+TEST(GenieMeshTest, HardwareFlightLaunchFallback)
 {
     const HWND w1 = FakeHwnd(0x6001);
 
@@ -478,9 +501,9 @@ void TestHardwareFlightLaunchFallback()
                 return true;
             },
             [&] { ++releaseCalls; }, [&](const wchar_t*) { ++logCalls; });
-        Require(!ok && cbCalls == 1 && releaseCalls == 1 && timerCalls == 0 && logCalls == 1,
-                "failed overlay creation must invoke callback once, release transitions, and skip timer");
-        Require(!cb, "failed launch must consume callback so it cannot run twice");
+        EXPECT_TRUE(!ok && cbCalls == 1 && releaseCalls == 1 && timerCalls == 0 && logCalls == 1)
+            << "failed overlay creation must invoke callback once, release transitions, and skip timer";
+        EXPECT_FALSE(cb) << "failed launch must consume callback so it cannot run twice";
     }
 
     // 2. State timer setup failure invokes callback immediately once and releases transitions.
@@ -491,8 +514,8 @@ void TestHardwareFlightLaunchFallback()
         std::function<void()> cb = [&] { ++cbCalls; };
         const bool ok =
             atrium::PrepareHardwareFlightLaunch(cb, [] { return true; }, [] { return false; }, [&] { ++releaseCalls; }, [&](const wchar_t*) { ++logCalls; });
-        Require(!ok && cbCalls == 1 && releaseCalls == 1 && logCalls == 1, "failed SetTimer must invoke callback once and release transitions");
-        Require(!cb, "failed timer setup must consume callback so it cannot run twice");
+        EXPECT_TRUE(!ok && cbCalls == 1 && releaseCalls == 1 && logCalls == 1) << "failed SetTimer must invoke callback once and release transitions";
+        EXPECT_FALSE(cb) << "failed timer setup must consume callback so it cannot run twice";
     }
 
     // 3. Successful resource setup preserves callback for state machine ownership without calling it prematurely.
@@ -503,15 +526,15 @@ void TestHardwareFlightLaunchFallback()
         std::function<void()> cb = [&] { ++cbCalls; };
         const bool ok =
             atrium::PrepareHardwareFlightLaunch(cb, [] { return true; }, [] { return true; }, [&] { ++releaseCalls; }, [&](const wchar_t*) { ++logCalls; });
-        Require(ok && cbCalls == 0 && releaseCalls == 0 && logCalls == 0 && static_cast<bool>(cb),
-                "successful launch setup must preserve callback for state machine");
+        EXPECT_TRUE(ok && cbCalls == 0 && releaseCalls == 0 && logCalls == 0 && static_cast<bool>(cb))
+            << "successful launch setup must preserve callback for state machine";
 
         atrium::GenieFlightStateMachine sm;
         const uint64_t id = sm.BeginMinimize(w1, 100.0, std::move(cb), true);
         sm.NotifyCoverPresented(id, 116.0);
         for (const auto& fn : sm.Tick(116.0))
             fn();
-        Require(cbCalls == 1, "preserved callback runs strictly once via state machine");
+        EXPECT_EQ(cbCalls, 1) << "preserved callback runs strictly once via state machine";
     }
 
     // 4. Null callback on failure releases cleanly without crashing.
@@ -519,11 +542,11 @@ void TestHardwareFlightLaunchFallback()
         int releaseCalls = 0;
         std::function<void()> emptyCb;
         const bool ok = atrium::PrepareHardwareFlightLaunch(emptyCb, [] { return false; }, [] { return true; }, [&] { ++releaseCalls; }, [](const wchar_t*) {});
-        Require(!ok && releaseCalls == 1, "null callback on failed setup must still release transitions cleanly");
+        EXPECT_TRUE(!ok && releaseCalls == 1) << "null callback on failed setup must still release transitions cleanly";
     }
 }
 
-void TestCoverReadyNotifyInvariants()
+TEST(GenieMeshTest, CoverReadyNotifyInvariants)
 {
     const HWND w1 = FakeHwnd(0x7001);
     atrium::GenieFlightStateMachine sm;
@@ -535,42 +558,43 @@ void TestCoverReadyNotifyInvariants()
 
     // Texture upload / draw skipped: must NOT emit CoverReady so window is not minimized over a blank frame.
     const atrium::GeniePresentedFlags failedDraw = atrium::EvaluateGenieFlightNotify(id, false, false, reportedFirstFrames, reportedPourDone);
-    Require(!failedDraw.notify && !failedDraw.firstFrame && !reportedFirstFrames.contains(id), "undrawn flight must not emit first-frame CoverReady");
-    Require(sm.Tick(120.0).empty() && minCalls == 0, "CoverWait holds until real draw or CoverTimeout");
+    EXPECT_TRUE(!failedDraw.notify && !failedDraw.firstFrame && !reportedFirstFrames.contains(id)) << "undrawn flight must not emit first-frame CoverReady";
+    EXPECT_TRUE(sm.Tick(120.0).empty() && minCalls == 0) << "CoverWait holds until real draw or CoverTimeout";
 
     // CoverTimeout still releases minimize if draw never succeeds.
     for (const auto& fn : sm.Tick(100.0 + atrium::kGenieCoverTimeoutMs))
         fn();
-    Require(minCalls == 1, "failed-draw flight falls back to CoverTimeout cleanly");
+    EXPECT_EQ(minCalls, 1) << "failed-draw flight falls back to CoverTimeout cleanly";
 
     // Subsequent successful draw emits first-frame notification once and deduplicates later frames.
     const atrium::GeniePresentedFlags firstDraw = atrium::EvaluateGenieFlightNotify(id, true, false, reportedFirstFrames, reportedPourDone);
-    Require(firstDraw.notify && firstDraw.firstFrame && !firstDraw.pourDone, "first actual draw emits CoverReady once");
+    EXPECT_TRUE(firstDraw.notify && firstDraw.firstFrame && !firstDraw.pourDone) << "first actual draw emits CoverReady once";
     const atrium::GeniePresentedFlags secondDraw = atrium::EvaluateGenieFlightNotify(id, true, false, reportedFirstFrames, reportedPourDone);
-    Require(!secondDraw.notify && !secondDraw.firstFrame, "duplicate draw must not re-emit first-frame notification");
+    EXPECT_TRUE(!secondDraw.notify && !secondDraw.firstFrame) << "duplicate draw must not re-emit first-frame notification";
 
     // Pour-finished notification fires even if final frame skipped drawing, and deduplicates afterwards.
     const uint64_t restoreId = 99;
     const atrium::GeniePresentedFlags pourDone = atrium::EvaluateGenieFlightNotify(restoreId, false, true, reportedFirstFrames, reportedPourDone);
-    Require(pourDone.notify && !pourDone.firstFrame && pourDone.pourDone, "pourFinished notifies restore completion");
+    EXPECT_TRUE(pourDone.notify && !pourDone.firstFrame && pourDone.pourDone) << "pourFinished notifies restore completion";
     const atrium::GeniePresentedFlags pourDoneDup = atrium::EvaluateGenieFlightNotify(restoreId, false, true, reportedFirstFrames, reportedPourDone);
-    Require(!pourDoneDup.notify && !pourDoneDup.pourDone, "duplicate pourFinished must not re-notify");
+    EXPECT_TRUE(!pourDoneDup.notify && !pourDoneDup.pourDone) << "duplicate pourFinished must not re-notify";
 }
 
-void TestGenieCutoutPack()
+TEST(GenieMeshTest, GenieCutoutPack)
 {
     const RECT surf{100, 100, 1900, 1080};
 
     // 1. Disjoint rect produces zero cutouts.
     const std::array<RECT, 1> disjoint{{{0, 0, 90, 90}}};
     const atrium::GenieCutoutPack emptyPack = atrium::BuildGenieCutoutPack(disjoint, surf);
-    Require(emptyPack.count == 0, "disjoint rect must yield empty cutout pack");
+    EXPECT_EQ(emptyPack.count, 0) << "disjoint rect must yield empty cutout pack";
 
     // 2. Partial bottom-bar overlap translates exact surface-local bounds.
     const std::array<RECT, 1> bottomBar{{{400, 1000, 1500, 1120}}};
     const atrium::GenieCutoutPack single = atrium::BuildGenieCutoutPack(bottomBar, surf);
-    Require(single.count == 1 && single.rects[0] == std::array<float, 4>{300.0f, 900.0f, 1400.0f, 980.0f},
-            "overlapping bar rect must translate cleanly to surface-local pixel coordinates");
+    ASSERT_EQ(single.count, 1) << "overlapping bar rect must translate cleanly to surface-local pixel coordinates";
+    EXPECT_EQ(single.rects[0], (std::array<float, 4>{300.0f, 900.0f, 1400.0f, 980.0f}))
+        << "overlapping bar rect must translate cleanly to surface-local pixel coordinates";
 
     // 3. Multi-monitor: 1 overlapping + 1 disjoint + empty/inverted ignored -> 1 cutout.
     const std::array<RECT, 4> mixed{{
@@ -580,8 +604,8 @@ void TestGenieCutoutPack()
         {50, 950, 300, 1020},
     }};
     const atrium::GenieCutoutPack filtered = atrium::BuildGenieCutoutPack(mixed, surf);
-    Require(filtered.count == 1 && filtered.rects[0] == std::array<float, 4>{0.0f, 850.0f, 200.0f, 920.0f},
-            "disjoint and empty/inverted rects must be skipped");
+    ASSERT_EQ(filtered.count, 1) << "disjoint and empty/inverted rects must be skipped";
+    EXPECT_EQ(filtered.rects[0], (std::array<float, 4>{0.0f, 850.0f, 200.0f, 920.0f})) << "disjoint and empty/inverted rects must be skipped";
 
     // 4. More than kMaxGenieCutouts intersecting rects cap at kMaxGenieCutouts.
     const std::array<RECT, 6> many{{
@@ -593,24 +617,25 @@ void TestGenieCutoutPack()
         {610, 110, 700, 200},
     }};
     const atrium::GenieCutoutPack capped = atrium::BuildGenieCutoutPack(many, surf);
-    Require(capped.count == static_cast<int>(atrium::kMaxGenieCutouts) && capped.rects[3] == std::array<float, 4>{310.0f, 10.0f, 400.0f, 100.0f},
-            "cutout pack must cap at kMaxGenieCutouts");
+    ASSERT_EQ(capped.count, static_cast<int>(atrium::kMaxGenieCutouts)) << "cutout pack must cap at kMaxGenieCutouts";
+    EXPECT_EQ(capped.rects[3], (std::array<float, 4>{310.0f, 10.0f, 400.0f, 100.0f})) << "cutout pack must cap at kMaxGenieCutouts";
 }
 
-void TestGenieSpeedPresets()
+TEST(GenieMeshTest, GenieSpeedPresets)
 {
     const atrium::GenieTiming fastest = atrium::GenieTimingForSpeed(L"fastest");
     const atrium::GenieTiming fast = atrium::GenieTimingForSpeed(L"fast");
     const atrium::GenieTiming normal = atrium::GenieTimingForSpeed(L"normal");
     const atrium::GenieTiming slow = atrium::GenieTimingForSpeed(L"slow");
-    Require(fastest.flightMs == 280.0 && fastest.dissolveMs == 95.0, "fastest speed timing mismatch");
-    Require(fast.flightMs == 400.0 && fast.dissolveMs == 125.0, "fast speed timing mismatch");
-    Require(normal.flightMs == 560.0 && normal.dissolveMs == 160.0, "normal speed timing mismatch");
-    Require(slow.flightMs == 760.0 && slow.dissolveMs == 200.0, "slow speed timing mismatch");
+    EXPECT_TRUE(fastest.flightMs == 280.0 && fastest.dissolveMs == 95.0) << "fastest speed timing mismatch";
+    EXPECT_TRUE(fast.flightMs == 400.0 && fast.dissolveMs == 125.0) << "fast speed timing mismatch";
+    EXPECT_TRUE(normal.flightMs == 560.0 && normal.dissolveMs == 160.0) << "normal speed timing mismatch";
+    EXPECT_TRUE(slow.flightMs == 760.0 && slow.dissolveMs == 200.0) << "slow speed timing mismatch";
 
     for (const wchar_t* invalid : {L"", L"turbo", L"NORMAL"}) {
         const atrium::GenieTiming fallback = atrium::GenieTimingForSpeed(invalid);
-        Require(fallback.flightMs == atrium::kGenieFlightMs && fallback.dissolveMs == atrium::kGenieDissolveMs, "invalid genie speed must fall back to normal");
+        EXPECT_TRUE(fallback.flightMs == atrium::kGenieFlightMs && fallback.dissolveMs == atrium::kGenieDissolveMs)
+            << "invalid genie speed must fall back to normal";
     }
 
     const HWND w1 = FakeHwnd(0x8001);
@@ -619,33 +644,35 @@ void TestGenieSpeedPresets()
     cfg.flightMs = fastest.flightMs;
     cfg.dissolveMs = fastest.dissolveMs;
     sm.SetConfig(cfg);
-    Require(sm.Config().flightMs == 280.0 && sm.Config().dissolveMs == 95.0, "SetConfig must update state machine config");
+    EXPECT_TRUE(sm.Config().flightMs == 280.0 && sm.Config().dissolveMs == 95.0) << "SetConfig must update state machine config";
 
     int minCalls = 0;
     sm.BeginMinimize(w1, 100.0, [&] { ++minCalls; }, false);
-    Require(minCalls == 1, "immediate minimize runs callback once");
-    Require(sm.Tick(100.0 + 140.0).empty() && !sm.Empty(), "custom fastest minimize stays active at midpoint");
-    Require(std::abs(sm.ActiveFrames()[0].meshT - 0.5f) < 1e-4f, "custom fastest minimize midpoint t mismatch");
-    Require(sm.Tick(100.0 + 279.0).empty() && !sm.Empty(), "custom fastest minimize stays active before flightMs");
-    Require(sm.Tick(100.0 + 280.0).empty() && sm.Empty(), "custom fastest minimize completes at flightMs");
+    EXPECT_EQ(minCalls, 1) << "immediate minimize runs callback once";
+    EXPECT_TRUE(sm.Tick(100.0 + 140.0).empty() && !sm.Empty()) << "custom fastest minimize stays active at midpoint";
+    ASSERT_FALSE(sm.ActiveFrames().empty()) << "custom fastest minimize stays active at midpoint";
+    EXPECT_LT(std::abs(sm.ActiveFrames()[0].meshT - 0.5f), 1e-4f) << "custom fastest minimize midpoint t mismatch";
+    EXPECT_TRUE(sm.Tick(100.0 + 279.0).empty() && !sm.Empty()) << "custom fastest minimize stays active before flightMs";
+    EXPECT_TRUE(sm.Tick(100.0 + 280.0).empty() && sm.Empty()) << "custom fastest minimize completes at flightMs";
 
     cfg.flightMs = slow.flightMs;
     cfg.dissolveMs = slow.dissolveMs;
     sm.SetConfig(cfg);
     int resCalls = 0;
     const uint64_t restoreId = sm.BeginRestore(w1, 0.0, [&] { ++resCalls; });
-    Require(sm.Tick(560.0).empty() && resCalls == 0, "custom slow restore must not finish at default flightMs");
+    EXPECT_TRUE(sm.Tick(560.0).empty() && resCalls == 0) << "custom slow restore must not finish at default flightMs";
     auto due = sm.Tick(760.0);
-    Require(due.size() == 1, "custom slow restore must emit callback at slow flightMs");
+    EXPECT_EQ(due.size(), 1u) << "custom slow restore must emit callback at slow flightMs";
     for (const auto& fn : due)
         fn();
-    Require(resCalls == 1, "custom slow restore callback runs once");
+    EXPECT_EQ(resCalls, 1) << "custom slow restore callback runs once";
     sm.NotifyRestoreContentObserved(restoreId, 780.0);
     const double settled = 780.0 + atrium::kGenieRestoreSettleMs;
-    Require(sm.Tick(settled).empty() && !sm.Empty() && sm.ActiveFrames()[0].phase == atrium::GenieFlightPhase::Dissolving,
-            "restore enters Dissolving once content observed has settled");
-    Require(sm.Tick(settled + 199.0).empty() && !sm.Empty(), "custom slow dissolve must stay active before dissolveMs");
-    Require(sm.Tick(settled + 200.0).empty() && sm.Empty(), "custom slow dissolve completes at dissolveMs");
+    EXPECT_TRUE(sm.Tick(settled).empty() && !sm.Empty()) << "restore enters Dissolving once content observed has settled";
+    ASSERT_FALSE(sm.ActiveFrames().empty()) << "restore enters Dissolving once content observed has settled";
+    EXPECT_EQ(sm.ActiveFrames()[0].phase, atrium::GenieFlightPhase::Dissolving) << "restore enters Dissolving once content observed has settled";
+    EXPECT_TRUE(sm.Tick(settled + 199.0).empty() && !sm.Empty()) << "custom slow dissolve must stay active before dissolveMs";
+    EXPECT_TRUE(sm.Tick(settled + 200.0).empty() && sm.Empty()) << "custom slow dissolve completes at dissolveMs";
 
     // Changing config mid-flight must snapshot per-flight timing so active animations stay monotonic.
     cfg.flightMs = slow.flightMs;
@@ -655,28 +682,10 @@ void TestGenieSpeedPresets()
     cfg.flightMs = fastest.flightMs;
     cfg.dissolveMs = fastest.dissolveMs;
     sm.SetConfig(cfg);
-    Require(sm.Tick(380.0).empty() && !sm.Empty(), "mid-flight SetConfig must not prematurely end active slow minimize");
-    Require(std::abs(sm.ActiveFrames()[0].meshT - 0.5f) < 1e-4f, "mid-flight SetConfig must preserve initial flightMs");
-    Require(sm.Tick(760.0).empty() && sm.Empty(), "snapshotted active flight completes at its initial flightMs");
+    EXPECT_TRUE(sm.Tick(380.0).empty() && !sm.Empty()) << "mid-flight SetConfig must not prematurely end active slow minimize";
+    ASSERT_FALSE(sm.ActiveFrames().empty()) << "mid-flight SetConfig must preserve initial flightMs";
+    EXPECT_LT(std::abs(sm.ActiveFrames()[0].meshT - 0.5f), 1e-4f) << "mid-flight SetConfig must preserve initial flightMs";
+    EXPECT_TRUE(sm.Tick(760.0).empty() && sm.Empty()) << "snapshotted active flight completes at its initial flightMs";
 }
 
 } // namespace
-
-int main()
-{
-    TestGenieMeshInvariants();
-    TestDegenerateTailGuard();
-    TestTightFlightBounds();
-    TestWindowPictureCache();
-    TestGenieFlightStateMachine();
-    TestGenieSceneEvaluation();
-    TestSnapshotMatchesLiveIdentity();
-    TestHardwareFlightLaunchFallback();
-    TestCoverReadyNotifyInvariants();
-    TestGenieCutoutPack();
-    TestGenieSpeedPresets();
-    if (g_failures > 0)
-        return 1;
-    std::printf("genie mesh: all checks passed\n");
-    return 0;
-}

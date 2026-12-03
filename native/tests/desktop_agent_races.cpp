@@ -1,9 +1,11 @@
+#include "settings.h"
 #include "shell/desktop_agent_client.h"
 #include "shell/desktop_agent_host.h"
 #include "shell/desktop_agent_ipc.h"
 #include "shell/tray_model.h"
 #include "win32_path.h"
 
+#include <gtest/gtest.h>
 #include <windows.h>
 #include <shellapi.h>
 
@@ -12,7 +14,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -23,16 +24,6 @@
 using namespace atrium;
 
 namespace {
-
-int g_failures = 0;
-
-void Check(bool ok, const char* what)
-{
-    if (!ok) {
-        std::fprintf(stderr, "FAIL: %s\n", what);
-        ++g_failures;
-    }
-}
 
 std::wstring UniquePipe(const wchar_t* tag, uint64_t suffix)
 {
@@ -63,19 +54,92 @@ std::wstring ExtractArgValue(const std::wstring& args, const std::wstring& flag)
     return args.substr(start, end - start);
 }
 
+struct StopThreadGuard {
+    HANDLE stopEvent = nullptr;
+    std::thread th;
+    ~StopThreadGuard() { StopAndJoin(); }
+    void StopAndJoin()
+    {
+        if (stopEvent)
+            SetEvent(stopEvent);
+        if (th.joinable())
+            th.join();
+    }
+    StopThreadGuard() = default;
+    StopThreadGuard(const StopThreadGuard&) = delete;
+    StopThreadGuard& operator=(const StopThreadGuard&) = delete;
+};
+
+struct EventSetGuard {
+    HANDLE event = nullptr;
+    explicit EventSetGuard(HANDLE ev = nullptr) : event(ev) {}
+    ~EventSetGuard()
+    {
+        if (event)
+            SetEvent(event);
+    }
+    EventSetGuard(const EventSetGuard&) = delete;
+    EventSetGuard& operator=(const EventSetGuard&) = delete;
+};
+
+struct TrayAgentResetGuard {
+    TrayModel* model = nullptr;
+    explicit TrayAgentResetGuard(TrayModel* m) : model(m) {}
+    ~TrayAgentResetGuard()
+    {
+        if (model)
+            model->SetDesktopAgent(nullptr);
+    }
+    TrayAgentResetGuard(const TrayAgentResetGuard&) = delete;
+    TrayAgentResetGuard& operator=(const TrayAgentResetGuard&) = delete;
+};
+
+struct ChildProcsGuard {
+    std::mutex mu;
+    std::vector<winrt::handle> procs;
+
+    ~ChildProcsGuard() { Cleanup(); }
+    void Add(winrt::handle proc)
+    {
+        std::lock_guard lock(mu);
+        procs.push_back(std::move(proc));
+    }
+    void Cleanup()
+    {
+        std::vector<winrt::handle> local;
+        {
+            std::lock_guard lock(mu);
+            local.swap(procs);
+        }
+        for (auto& proc : local) {
+            if (proc && WaitForSingleObject(proc.get(), 1500) != WAIT_OBJECT_0) {
+                TerminateProcess(proc.get(), 1);
+                WaitForSingleObject(proc.get(), 1500);
+            }
+        }
+    }
+    ChildProcsGuard() = default;
+    ChildProcsGuard(const ChildProcsGuard&) = delete;
+    ChildProcsGuard& operator=(const ChildProcsGuard&) = delete;
+};
+
 HANDLE SpawnRaceChild(uint64_t gen, const std::wstring& cmdPipe, const std::wstring& evtPipe, const std::wstring& nonce, const std::wstring& sentEvt,
                       winrt::handle* trackOut, DWORD& errOut)
 {
     errOut = 0;
     const std::wstring exe = ModulePath();
-    if (exe.empty())
-        return errOut = ERROR_FILE_NOT_FOUND, nullptr;
-    std::wstring cmdLine =
-        L"\"" + exe + L"\" --race-evt-child " + std::to_wstring(gen) + L" \"" + cmdPipe + L"\" \"" + evtPipe + L"\" \"" + nonce + L"\" \"" + sentEvt + L"\"";
+    if (exe.empty()) {
+        errOut = ERROR_FILE_NOT_FOUND;
+        return nullptr;
+    }
+    std::wstring cmdLine = L"\"" + exe + L"\" --race-evt-child " + std::to_wstring(gen) + L" \"" + cmdPipe + L"\" \"" + evtPipe + L"\" \"" + nonce + L"\" \"" +
+                           sentEvt + L"\"" + DataDirectoryArgs();
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-        return errOut = GetLastError(), nullptr;
+    if (!CreateProcessW(exe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        errOut = GetLastError();
+        return nullptr;
+    }
     CloseHandle(pi.hThread);
     if (trackOut) {
         HANDLE dup = nullptr;
@@ -90,10 +154,13 @@ int RunRaceChild(int argc, LPWSTR* argv)
     if (argc < 7)
         return 1;
     const uint64_t gen = std::wcstoull(argv[2], nullptr, 10);
-    const std::wstring cmdPipe = argv[3], evtPipe = argv[4], nonce = argv[5];
+    const std::wstring cmdPipe = argv[3];
+    const std::wstring evtPipe = argv[4];
+    const std::wstring nonce = argv[5];
     const winrt::handle sentEvt{OpenEventW(EVENT_MODIFY_STATE, FALSE, argv[6])};
-    const winrt::handle srv{CreateSameUserNamedPipeServer(cmdPipe)}, ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)},
-        stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle srv{CreateSameUserNamedPipeServer(cmdPipe)};
+    const winrt::handle ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     OVERLAPPED ov{};
     ov.hEvent = ev.get();
     if (srv.get() == INVALID_HANDLE_VALUE || !ev || !stop || !ConnectNamedPipeOverlapped(srv.get(), ov, stop.get()))
@@ -112,7 +179,8 @@ int RunRaceChild(int argc, LPWSTR* argv)
             if (evtCli.get() != INVALID_HANDLE_VALUE && evtCli) {
                 AgentEventMessage snap;
                 snap.type = AgentEventType::TraySnapshot;
-                snap.snapshot.yielded = true, snap.snapshot.yieldReason = TrayHostYieldReason::OtherProcess;
+                snap.snapshot.yielded = true;
+                snap.snapshot.yieldReason = TrayHostYieldReason::OtherProcess;
                 snap.snapshot.icons.push_back(
                     AgentTrayIconDto{L"hwnd:9:1", 9, 1, 1, 4, false, L"stale", L"stale.exe", pid, 1, false, 1, false, 2, 2, std::vector<uint8_t>(16, 0x55)});
                 std::string replyOut;
@@ -135,246 +203,29 @@ int RunRaceChild(int argc, LPWSTR* argv)
     return 0;
 }
 
-void TestEvtStaleMessageReadBeforeExitCannotWriteBack()
+bool MaybeRunChildProcess(int& exitCodeOut)
 {
-    const std::wstring cmdPipe = UniquePipe(L"StaleEvtCmd", 1), evtPipe = UniquePipe(L"StaleEvt", 1);
-    const std::wstring evtAbortedName = L"Local\\Atrium.Race.EvtAborted." + std::to_wstring(GetCurrentProcessId());
-    const winrt::handle evtAborted{CreateEventW(nullptr, TRUE, FALSE, evtAbortedName.c_str())}, pausedBeforeHandle{CreateEventW(nullptr, TRUE, FALSE, nullptr)},
-        releaseHandle{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    const DWORD selfPid = GetCurrentProcessId();
-    constexpr uint64_t kGen = 501;
-    std::atomic_int trayCalls{0}, yieldCalls{0}, gateHits{0}, spawnNum{0};
-    std::vector<winrt::handle> childProcs;
-    std::mutex mu;
-
-    DesktopAgentCallbacks cb;
-    cb.onTrayChanged = [&] { trayCalls.fetch_add(1); };
-    cb.onYieldChanged = [&] { yieldCalls.fetch_add(1); };
-    DesktopAgentClientOptions opts{0,
-                                   selfPid,
-                                   kGen,
-                                   cmdPipe,
-                                   evtPipe,
-                                   true,
-                                   false,
-                                   false,
-                                   [&](const std::wstring& args, DWORD& e) -> HANDLE {
-                                       winrt::handle tracked;
-                                       HANDLE h = (spawnNum.fetch_add(1) >= 2) ? (e = ERROR_NOT_READY, nullptr) :
-                                                                                 SpawnRaceChild(kGen, cmdPipe, evtPipe, ExtractArgValue(args, L"--agent-nonce"),
-                                                                                                evtAbortedName, &tracked, e);
-                                       if (tracked) {
-                                           std::lock_guard lock(mu);
-                                           childProcs.push_back(std::move(tracked));
-                                       }
-                                       return h;
-                                   },
-                                   3000};
-    opts.allowElevatedTestPeer = true;
-    opts.onBeforeHandleEventForTest = [&] {
-        if (gateHits.fetch_add(1) == 0) {
-            SetEvent(pausedBeforeHandle.get());
-            WaitForSingleObject(releaseHandle.get(), 4000);
-        }
-    };
-    {
-        DesktopAgentClient client(cb, opts);
-        Check(WaitUntil([&] { return client.Running() && client.AgentPid() != 0; }, 4000), "race child spawned and verified");
-        const DWORD pid1 = client.AgentPid();
-        client.SetTrayHosting(true);
-        Check(WaitForSingleObject(pausedBeforeHandle.get(), 4000) == WAIT_OBJECT_0, "paused ServeEvtPipe after read/parse and before HandleEvent");
-
-        HANDLE proc1 = nullptr;
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv)
+        return false;
+    struct ArgvGuard {
+        LPWSTR* ptr = nullptr;
+        explicit ArgvGuard(LPWSTR* p) : ptr(p) {}
+        ~ArgvGuard()
         {
-            std::lock_guard lock(mu);
-            if (!childProcs.empty())
-                proc1 = childProcs.front().get();
+            if (ptr)
+                LocalFree(static_cast<HLOCAL>(ptr));
         }
-        Check(proc1 != nullptr && TerminateProcess(proc1, 1) != FALSE, "terminated child while stale TraySnapshot queued before HandleEvent");
-        Check(WaitUntil([&] { return !client.Running(); }, 4000), "ClearAgentStateOnExit completed while HandleEvent paused");
-        const int callsAtExit = trayCalls.load();
-        SetEvent(releaseHandle.get());
-        std::this_thread::sleep_for(std::chrono::milliseconds(80));
-        Check(client.Icons().empty() && !client.Yielded() && trayCalls.load() == callsAtExit,
-              "stale TraySnapshot read before ClearAgentStateOnExit did not write back tray state");
-        Check(WaitUntil([&] { return client.Running() && client.AgentPid() != 0 && client.AgentPid() != pid1 && trayCalls.load() > callsAtExit; }, 6000),
-              "stale Evt pipe cleared cleanly and child #2 delivered fresh snapshot");
-        client.Shutdown();
+        ArgvGuard(const ArgvGuard&) = delete;
+        ArgvGuard& operator=(const ArgvGuard&) = delete;
+    } argvGuard(argv);
+
+    if (argc >= 7 && std::wstring_view(argv[1]) == L"--race-evt-child") {
+        exitCodeOut = RunRaceChild(argc, argv);
+        return true;
     }
-    for (auto& proc : childProcs) {
-        if (proc && WaitForSingleObject(proc.get(), 1500) != WAIT_OBJECT_0)
-            TerminateProcess(proc.get(), 1), WaitForSingleObject(proc.get(), 1500);
-    }
-}
-
-void TestReplayDoesNotOverwriteNewerHostingAndAnchor()
-{
-    const std::wstring cmdPipe = UniquePipe(L"OrderCmd", 2), evtPipe = UniquePipe(L"OrderEvt", 2);
-    const DWORD selfPid = GetCurrentProcessId();
-    constexpr uint64_t kGen = 502;
-    const RECT anchorA{0, 0, 100, 40}, anchorB{20, 40, 220, 80};
-    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)},
-        replayHostingStarted{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, allowReplayContinue{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-
-    std::mutex mu;
-    std::vector<bool> observedHosting;
-    std::vector<RECT> observedAnchors;
-    std::atomic_int hostingCount{0};
-
-    std::thread mockSrv([&] {
-        const winrt::handle srv{CreateSameUserNamedPipeServer(cmdPipe)};
-        OVERLAPPED ov{};
-        ov.hEvent = ev.get();
-        if (srv.get() == INVALID_HANDLE_VALUE || !ConnectNamedPipeOverlapped(srv.get(), ov, stop.get()))
-            return;
-        while (WaitForSingleObject(stop.get(), 0) == WAIT_TIMEOUT) {
-            std::string raw;
-            bool disc = false;
-            AgentCommandMessage cmd;
-            if (!ReadPipeMessageOverlapped(srv.get(), ov, stop.get(), raw, disc) || !ValidateAndParseAgentCommand(raw, cmd))
-                break;
-            AgentCommandReply r{true, selfPid, kGen};
-            if (cmd.type == AgentCommandType::SetTrayHosting) {
-                if (hostingCount.fetch_add(1) == 0) {
-                    SetEvent(replayHostingStarted.get());
-                    WaitForSingleObject(allowReplayContinue.get(), 3000);
-                }
-                std::lock_guard lock(mu);
-                observedHosting.push_back(cmd.hosting);
-            } else if (cmd.type == AgentCommandType::SetTrayPlaces) {
-                std::lock_guard lock(mu);
-                observedAnchors.push_back(cmd.anchor);
-            }
-            if (!WritePipeMessageOverlapped(srv.get(), ov, stop.get(), SerializeAgentCommandReply(r)) || cmd.type == AgentCommandType::Quit)
-                break;
-        }
-        DisconnectNamedPipe(srv.get());
-    });
-
-    DesktopAgentClientOptions opts{
-        0, selfPid, kGen, cmdPipe, evtPipe, true, false, true, [](const std::wstring&, DWORD& e) -> HANDLE {
-                                       return e = 0, nullptr; }, 3000};
-    {
-        DesktopAgentClient client({}, opts);
-        client.SetTrayHosting(true);
-        client.SetPlaces(anchorA);
-        Check(WaitForSingleObject(replayHostingStarted.get(), 4000) == WAIT_OBJECT_0, "ReplayDesiredState started SetTrayHosting(true)");
-
-        std::thread uiThread([&] {
-            client.SetTrayHosting(false);
-            client.SetPlaces(anchorB);
-        });
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
-        SetEvent(allowReplayContinue.get());
-        uiThread.join();
-
-        Check(WaitUntil(
-                  [&] {
-                      std::lock_guard lock(mu);
-                      return observedHosting.size() >= 2 && !observedAnchors.empty() && !client.Hosting() && EqualRect(&observedAnchors.back(), &anchorB);
-                  },
-                  4000),
-              "server converged to newer SetTrayHosting(false) and anchorB");
-        std::lock_guard lock(mu);
-        Check(!observedHosting.empty() && !observedHosting.back(), "replay hosting=true never overwrote live hosting=false");
-        Check(!observedAnchors.empty() && EqualRect(&observedAnchors.back(), &anchorB), "replay anchorA never overwrote live anchorB");
-        SetEvent(stop.get());
-        client.Shutdown();
-    }
-    if (mockSrv.joinable())
-        mockSrv.join();
-}
-
-void TestDropEpochRejectedAfterAgentExit()
-{
-    const std::wstring cmdPipe = UniquePipe(L"DropEpochCmd", 3), evtPipe = UniquePipe(L"DropEpochEvt", 3);
-    const std::wstring unusedEvtName = L"Local\\Atrium.Race.DropUnused." + std::to_wstring(GetCurrentProcessId());
-    const winrt::handle unusedEvt{CreateEventW(nullptr, TRUE, FALSE, unusedEvtName.c_str())}, inDropCb{CreateEventW(nullptr, TRUE, FALSE, nullptr)},
-        releaseDropCb{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    const DWORD selfPid = GetCurrentProcessId();
-    constexpr uint64_t kGen = 503;
-    std::vector<winrt::handle> childProcs;
-    std::mutex mu;
-    std::atomic_int spawns{0};
-    std::atomic_bool consumerRejected{false};
-
-    DesktopAgentClient* clientPtr = nullptr;
-    DesktopAgentCallbacks cb;
-    cb.onDropFilesAcceptedEpoch = [&](const std::wstring&, const std::vector<std::wstring>&, uint64_t epoch) -> bool {
-        SetEvent(inDropCb.get());
-        WaitForSingleObject(releaseDropCb.get(), 4000);
-        const bool ok = clientPtr != nullptr && clientPtr->RunIfActiveEpoch(epoch, [] {});
-        consumerRejected.store(!ok);
-        return ok;
-    };
-    DesktopAgentClientOptions opts{0,
-                                   selfPid,
-                                   kGen,
-                                   cmdPipe,
-                                   evtPipe,
-                                   true,
-                                   false,
-                                   false,
-                                   [&](const std::wstring& args, DWORD& e) -> HANDLE {
-                                       winrt::handle tracked;
-                                       HANDLE h = (spawns.fetch_add(1) > 0) ? (e = ERROR_NOT_READY, nullptr) :
-                                                                              SpawnRaceChild(kGen, cmdPipe, evtPipe, ExtractArgValue(args, L"--agent-nonce"),
-                                                                                             unusedEvtName, &tracked, e);
-                                       if (tracked) {
-                                           std::lock_guard lock(mu);
-                                           childProcs.push_back(std::move(tracked));
-                                       }
-                                       return h;
-                                   },
-                                   3000};
-    opts.allowElevatedTestPeer = true;
-    {
-        DesktopAgentClient client(cb, opts);
-        clientPtr = &client;
-        Check(WaitUntil([&] { return client.Running() && client.ActiveAgentEpoch() != 0; }, 4000), "drop epoch child connected");
-        const uint64_t epoch1 = client.ActiveAgentEpoch();
-
-        // Part A: in-flight RunIfActiveEpoch blocks ClearAgentStateOnExit until action completes (no interleave with exit).
-        const winrt::handle inAction{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, allowActionEnd{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-        std::atomic_bool actionRan{false};
-        std::thread actionThread([&] {
-            actionRan.store(client.RunIfActiveEpoch(epoch1, [&] {
-                SetEvent(inAction.get());
-                WaitForSingleObject(allowActionEnd.get(), 4000);
-            }));
-        });
-        Check(WaitForSingleObject(inAction.get(), 3000) == WAIT_OBJECT_0, "RunIfActiveEpoch active before child exit");
-        HANDLE proc1 = nullptr;
-        {
-            std::lock_guard lock(mu);
-            if (!childProcs.empty())
-                proc1 = childProcs.front().get();
-        }
-        Check(proc1 != nullptr && TerminateProcess(proc1, 1) != FALSE, "terminated child #1 while RunIfActiveEpoch action running");
-        std::this_thread::sleep_for(std::chrono::milliseconds(80));
-        Check(client.Running(), "ClearAgentStateOnExit waits for in-flight RunIfActiveEpoch action before clearing Running()");
-        SetEvent(allowActionEnd.get());
-        actionThread.join();
-        Check(actionRan.load(), "in-flight RunIfActiveEpoch completed cleanly before exit finalized");
-        Check(WaitUntil([&] { return !client.Running(); }, 4000), "ClearAgentStateOnExit finished after RunIfActiveEpoch drained");
-
-        // Part B: post-exit RunIfActiveEpoch(oldEpoch) is unconditionally rejected.
-        std::atomic_bool staleRan{false};
-        Check(!client.RunIfActiveEpoch(epoch1, [&] { staleRan.store(true); }) && !staleRan.load(),
-              "post-exit RunIfActiveEpoch rejects stale epoch before consumer callback");
-
-        // Part C: late queued callback sees RunIfActiveEpoch return false cleanly.
-        SetEvent(inDropCb.get());
-        SetEvent(releaseDropCb.get());
-        Check(!client.IsActiveEpoch(epoch1), "IsActiveEpoch remains false after exit");
-        (void)consumerRejected;
-        clientPtr = nullptr;
-        client.Shutdown();
-    }
-    for (auto& proc : childProcs) {
-        if (proc && WaitForSingleObject(proc.get(), 1500) != WAIT_OBJECT_0)
-            TerminateProcess(proc.get(), 1), WaitForSingleObject(proc.get(), 1500);
-    }
+    return false;
 }
 
 void ServeLostReplySession(const std::wstring& cmdPipe, HANDLE ev, HANDLE stop, DWORD selfPid, uint64_t gen, std::atomic_int& dropFirstHosting,
@@ -406,42 +257,328 @@ void ServeLostReplySession(const std::wstring& cmdPipe, HANDLE ev, HANDLE stop, 
     DisconnectNamedPipe(srv.get());
 }
 
-void TestLostReplyDoesNotSkipDisableOrClear()
+TEST(DesktopAgentRacesTest, EvtStaleMessageReadBeforeExitCannotWriteBack)
 {
-    const std::wstring cmdPipe = UniquePipe(L"LostReplyCmd", 4), evtPipe = UniquePipe(L"LostReplyEvt", 4);
+    const std::wstring cmdPipe = UniquePipe(L"StaleEvtCmd", 1);
+    const std::wstring evtPipe = UniquePipe(L"StaleEvt", 1);
+    const std::wstring evtAbortedName = L"Local\\Atrium.Race.EvtAborted." + std::to_wstring(GetCurrentProcessId());
+    const winrt::handle evtAborted{CreateEventW(nullptr, TRUE, FALSE, evtAbortedName.c_str())};
+    const winrt::handle pausedBeforeHandle{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle releaseHandle{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(evtAborted && pausedBeforeHandle && releaseHandle) << "create stale evt test events";
+
+    const DWORD selfPid = GetCurrentProcessId();
+    constexpr uint64_t kGen = 501;
+    std::atomic_int trayCalls{0};
+    std::atomic_int yieldCalls{0};
+    std::atomic_int gateHits{0};
+    std::atomic_int spawnNum{0};
+    ChildProcsGuard childProcs;
+
+    DesktopAgentCallbacks cb;
+    cb.onTrayChanged = [&] { trayCalls.fetch_add(1); };
+    cb.onYieldChanged = [&] { yieldCalls.fetch_add(1); };
+    DesktopAgentClientOptions opts{0,
+                                   selfPid,
+                                   kGen,
+                                   cmdPipe,
+                                   evtPipe,
+                                   true,
+                                   false,
+                                   false,
+                                   [&](const std::wstring& args, DWORD& e) -> HANDLE {
+                                       winrt::handle tracked;
+                                       HANDLE h = nullptr;
+                                       if (spawnNum.fetch_add(1) >= 2)
+                                           e = ERROR_NOT_READY;
+                                       else
+                                           h = SpawnRaceChild(kGen, cmdPipe, evtPipe, ExtractArgValue(args, L"--agent-nonce"), evtAbortedName, &tracked, e);
+                                       if (tracked)
+                                           childProcs.Add(std::move(tracked));
+                                       return h;
+                                   },
+                                   3000};
+    opts.allowElevatedTestPeer = true;
+    opts.onBeforeHandleEventForTest = [&] {
+        if (gateHits.fetch_add(1) == 0) {
+            SetEvent(pausedBeforeHandle.get());
+            WaitForSingleObject(releaseHandle.get(), 4000);
+        }
+    };
+    {
+        DesktopAgentClient client(cb, opts);
+        EventSetGuard releaseGuard(releaseHandle.get());
+        ASSERT_TRUE(WaitUntil([&] { return client.Running() && client.AgentPid() != 0; }, 4000)) << "race child spawned and verified";
+        const DWORD pid1 = client.AgentPid();
+        client.SetTrayHosting(true);
+        ASSERT_EQ(WaitForSingleObject(pausedBeforeHandle.get(), 4000), WAIT_OBJECT_0) << "paused ServeEvtPipe after read/parse and before HandleEvent";
+
+        HANDLE proc1 = nullptr;
+        {
+            std::lock_guard lock(childProcs.mu);
+            if (!childProcs.procs.empty())
+                proc1 = childProcs.procs.front().get();
+        }
+        ASSERT_TRUE(proc1 != nullptr && TerminateProcess(proc1, 1) != FALSE) << "terminated child while stale TraySnapshot queued before HandleEvent";
+        ASSERT_TRUE(WaitUntil([&] { return !client.Running(); }, 4000)) << "ClearAgentStateOnExit completed while HandleEvent paused";
+        const int callsAtExit = trayCalls.load();
+        SetEvent(releaseHandle.get());
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        EXPECT_TRUE(client.Icons().empty() && !client.Yielded() && trayCalls.load() == callsAtExit)
+            << "stale TraySnapshot read before ClearAgentStateOnExit did not write back tray state";
+        EXPECT_TRUE(WaitUntil([&] { return client.Running() && client.AgentPid() != 0 && client.AgentPid() != pid1 && trayCalls.load() > callsAtExit; }, 6000))
+            << "stale Evt pipe cleared cleanly and child #2 delivered fresh snapshot";
+        client.Shutdown();
+    }
+}
+
+TEST(DesktopAgentRacesTest, ReplayDoesNotOverwriteNewerHostingAndAnchor)
+{
+    const std::wstring cmdPipe = UniquePipe(L"OrderCmd", 2);
+    const std::wstring evtPipe = UniquePipe(L"OrderEvt", 2);
+    const DWORD selfPid = GetCurrentProcessId();
+    constexpr uint64_t kGen = 502;
+    const RECT anchorA{0, 0, 100, 40};
+    const RECT anchorB{20, 40, 220, 80};
+    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle replayHostingStarted{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle allowReplayContinue{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(stop && ev && replayHostingStarted && allowReplayContinue) << "create replay order events";
+
+    std::mutex mu;
+    std::vector<bool> observedHosting;
+    std::vector<RECT> observedAnchors;
+    std::atomic_int hostingCount{0};
+
+    StopThreadGuard mockSrvGuard;
+    mockSrvGuard.stopEvent = stop.get();
+    mockSrvGuard.th = std::thread([&] {
+        const winrt::handle srv{CreateSameUserNamedPipeServer(cmdPipe)};
+        OVERLAPPED ov{};
+        ov.hEvent = ev.get();
+        if (srv.get() == INVALID_HANDLE_VALUE || !ConnectNamedPipeOverlapped(srv.get(), ov, stop.get()))
+            return;
+        while (WaitForSingleObject(stop.get(), 0) == WAIT_TIMEOUT) {
+            std::string raw;
+            bool disc = false;
+            AgentCommandMessage cmd;
+            if (!ReadPipeMessageOverlapped(srv.get(), ov, stop.get(), raw, disc) || !ValidateAndParseAgentCommand(raw, cmd))
+                break;
+            AgentCommandReply r{true, selfPid, kGen};
+            if (cmd.type == AgentCommandType::SetTrayHosting) {
+                if (hostingCount.fetch_add(1) == 0) {
+                    SetEvent(replayHostingStarted.get());
+                    WaitForSingleObject(allowReplayContinue.get(), 3000);
+                }
+                std::lock_guard lock(mu);
+                observedHosting.push_back(cmd.hosting);
+            } else if (cmd.type == AgentCommandType::SetTrayPlaces) {
+                std::lock_guard lock(mu);
+                observedAnchors.push_back(cmd.anchor);
+            }
+            if (!WritePipeMessageOverlapped(srv.get(), ov, stop.get(), SerializeAgentCommandReply(r)) || cmd.type == AgentCommandType::Quit)
+                break;
+        }
+        DisconnectNamedPipe(srv.get());
+    });
+
+    DesktopAgentClientOptions opts{0,
+                                   selfPid,
+                                   kGen,
+                                   cmdPipe,
+                                   evtPipe,
+                                   true,
+                                   false,
+                                   true,
+                                   [](const std::wstring&, DWORD& e) -> HANDLE {
+                                       e = 0;
+                                       return nullptr;
+                                   },
+                                   3000};
+    {
+        DesktopAgentClient client({}, opts);
+        EventSetGuard allowContinueGuard(allowReplayContinue.get());
+        client.SetTrayHosting(true);
+        client.SetPlaces(anchorA);
+        ASSERT_EQ(WaitForSingleObject(replayHostingStarted.get(), 4000), WAIT_OBJECT_0) << "ReplayDesiredState started SetTrayHosting(true)";
+
+        {
+            std::jthread uiThread([&] {
+                client.SetTrayHosting(false);
+                client.SetPlaces(anchorB);
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            SetEvent(allowReplayContinue.get());
+        }
+
+        EXPECT_TRUE(WaitUntil(
+            [&] {
+                std::lock_guard lock(mu);
+                return observedHosting.size() >= 2 && !observedAnchors.empty() && !client.Hosting() && EqualRect(&observedAnchors.back(), &anchorB);
+            },
+            4000))
+            << "server converged to newer SetTrayHosting(false) and anchorB";
+        {
+            std::lock_guard lock(mu);
+            EXPECT_TRUE(!observedHosting.empty() && !observedHosting.back()) << "replay hosting=true never overwrote live hosting=false";
+            EXPECT_TRUE(!observedAnchors.empty() && EqualRect(&observedAnchors.back(), &anchorB)) << "replay anchorA never overwrote live anchorB";
+        }
+        SetEvent(stop.get());
+        client.Shutdown();
+    }
+}
+
+TEST(DesktopAgentRacesTest, DropEpochRejectedAfterAgentExit)
+{
+    const std::wstring cmdPipe = UniquePipe(L"DropEpochCmd", 3);
+    const std::wstring evtPipe = UniquePipe(L"DropEpochEvt", 3);
+    const std::wstring unusedEvtName = L"Local\\Atrium.Race.DropUnused." + std::to_wstring(GetCurrentProcessId());
+    const winrt::handle unusedEvt{CreateEventW(nullptr, TRUE, FALSE, unusedEvtName.c_str())};
+    const winrt::handle inDropCb{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle releaseDropCb{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(unusedEvt && inDropCb && releaseDropCb) << "create drop epoch events";
+
+    const DWORD selfPid = GetCurrentProcessId();
+    constexpr uint64_t kGen = 503;
+    ChildProcsGuard childProcs;
+    std::atomic_int spawns{0};
+    std::atomic_bool consumerRejected{false};
+
+    DesktopAgentClient* clientPtr = nullptr;
+    DesktopAgentCallbacks cb;
+    cb.onDropFilesAcceptedEpoch = [&](const std::wstring&, const std::vector<std::wstring>&, uint64_t epoch) -> bool {
+        SetEvent(inDropCb.get());
+        WaitForSingleObject(releaseDropCb.get(), 4000);
+        const bool ok = clientPtr != nullptr && clientPtr->RunIfActiveEpoch(epoch, [] {});
+        consumerRejected.store(!ok);
+        return ok;
+    };
+    DesktopAgentClientOptions opts{0,
+                                   selfPid,
+                                   kGen,
+                                   cmdPipe,
+                                   evtPipe,
+                                   true,
+                                   false,
+                                   false,
+                                   [&](const std::wstring& args, DWORD& e) -> HANDLE {
+                                       winrt::handle tracked;
+                                       HANDLE h = nullptr;
+                                       if (spawns.fetch_add(1) > 0)
+                                           e = ERROR_NOT_READY;
+                                       else
+                                           h = SpawnRaceChild(kGen, cmdPipe, evtPipe, ExtractArgValue(args, L"--agent-nonce"), unusedEvtName, &tracked, e);
+                                       if (tracked)
+                                           childProcs.Add(std::move(tracked));
+                                       return h;
+                                   },
+                                   3000};
+    opts.allowElevatedTestPeer = true;
+    {
+        DesktopAgentClient client(cb, opts);
+        EventSetGuard releaseDropGuard(releaseDropCb.get());
+        clientPtr = &client;
+        ASSERT_TRUE(WaitUntil([&] { return client.Running() && client.ActiveAgentEpoch() != 0; }, 4000)) << "drop epoch child connected";
+        const uint64_t epoch1 = client.ActiveAgentEpoch();
+
+        // Part A: in-flight RunIfActiveEpoch blocks ClearAgentStateOnExit until action completes (no interleave with exit).
+        const winrt::handle inAction{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        const winrt::handle allowActionEnd{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        ASSERT_TRUE(inAction && allowActionEnd) << "create action gate events";
+        std::atomic_bool actionRan{false};
+        {
+            EventSetGuard allowEndGuard(allowActionEnd.get());
+            std::jthread actionThread([&] {
+                actionRan.store(client.RunIfActiveEpoch(epoch1, [&] {
+                    SetEvent(inAction.get());
+                    WaitForSingleObject(allowActionEnd.get(), 4000);
+                }));
+            });
+            ASSERT_EQ(WaitForSingleObject(inAction.get(), 3000), WAIT_OBJECT_0) << "RunIfActiveEpoch active before child exit";
+            HANDLE proc1 = nullptr;
+            {
+                std::lock_guard lock(childProcs.mu);
+                if (!childProcs.procs.empty())
+                    proc1 = childProcs.procs.front().get();
+            }
+            ASSERT_TRUE(proc1 != nullptr && TerminateProcess(proc1, 1) != FALSE) << "terminated child #1 while RunIfActiveEpoch action running";
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            EXPECT_TRUE(client.Running()) << "ClearAgentStateOnExit waits for in-flight RunIfActiveEpoch action before clearing Running()";
+            SetEvent(allowActionEnd.get());
+        }
+        EXPECT_TRUE(actionRan.load()) << "in-flight RunIfActiveEpoch completed cleanly before exit finalized";
+        EXPECT_TRUE(WaitUntil([&] { return !client.Running(); }, 4000)) << "ClearAgentStateOnExit finished after RunIfActiveEpoch drained";
+
+        // Part B: post-exit RunIfActiveEpoch(oldEpoch) is unconditionally rejected.
+        std::atomic_bool staleRan{false};
+        EXPECT_TRUE(!client.RunIfActiveEpoch(epoch1, [&] { staleRan.store(true); }) && !staleRan.load())
+            << "post-exit RunIfActiveEpoch rejects stale epoch before consumer callback";
+
+        // Part C: late queued callback sees RunIfActiveEpoch return false cleanly.
+        SetEvent(inDropCb.get());
+        SetEvent(releaseDropCb.get());
+        EXPECT_FALSE(client.IsActiveEpoch(epoch1)) << "IsActiveEpoch remains false after exit";
+        (void)consumerRejected;
+        clientPtr = nullptr;
+        client.Shutdown();
+    }
+}
+
+TEST(DesktopAgentRacesTest, LostReplyDoesNotSkipDisableOrClear)
+{
+    const std::wstring cmdPipe = UniquePipe(L"LostReplyCmd", 4);
+    const std::wstring evtPipe = UniquePipe(L"LostReplyEvt", 4);
     const DWORD selfPid = GetCurrentProcessId();
     constexpr uint64_t kGen = 504;
-    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    std::atomic_int dropFirstHosting{2}, dropFirstBars{2}, sawDisableHosting{0}, sawClearBars{0};
+    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(stop && ev) << "create lost-reply events";
+    std::atomic_int dropFirstHosting{2};
+    std::atomic_int dropFirstBars{2};
+    std::atomic_int sawDisableHosting{0};
+    std::atomic_int sawClearBars{0};
 
-    std::thread mockSrv([&] {
+    StopThreadGuard mockSrvGuard;
+    mockSrvGuard.stopEvent = stop.get();
+    mockSrvGuard.th = std::thread([&] {
         for (int pass = 0; pass < 8 && WaitForSingleObject(stop.get(), 0) == WAIT_TIMEOUT; ++pass)
             ServeLostReplySession(cmdPipe, ev.get(), stop.get(), selfPid, kGen, dropFirstHosting, dropFirstBars, sawDisableHosting, sawClearBars);
     });
 
-    DesktopAgentClientOptions opts{
-        0, selfPid, kGen, cmdPipe, evtPipe, true, false, true, [](const std::wstring&, DWORD& e) -> HANDLE {
-                                       return e = 0, nullptr; }, 3000};
+    DesktopAgentClientOptions opts{0,
+                                   selfPid,
+                                   kGen,
+                                   cmdPipe,
+                                   evtPipe,
+                                   true,
+                                   false,
+                                   true,
+                                   [](const std::wstring&, DWORD& e) -> HANDLE {
+                                       e = 0;
+                                       return nullptr;
+                                   },
+                                   3000};
     {
         DesktopAgentClient client({}, opts);
-        Check(WaitUntil([&] { return client.Running(); }, 4000), "lost-reply mock client connected");
+        ASSERT_TRUE(WaitUntil([&] { return client.Running(); }, 4000)) << "lost-reply mock client connected";
         client.SetTrayHosting(true);
         client.SetTrayHosting(false);
         client.SyncDropBars({{1, RECT{0, 0, 80, 30}, true}});
         client.SyncDropBars({});
-        Check(sawDisableHosting.load() >= 1, "SetTrayHosting(false) was sent after unconfirmed SetTrayHosting(true)");
-        Check(sawClearBars.load() >= 1, "empty SyncDropBars was sent after unconfirmed non-empty SyncDropBars");
+        EXPECT_GE(sawDisableHosting.load(), 1) << "SetTrayHosting(false) was sent after unconfirmed SetTrayHosting(true)";
+        EXPECT_GE(sawClearBars.load(), 1) << "empty SyncDropBars was sent after unconfirmed non-empty SyncDropBars";
         SetEvent(stop.get());
         client.Shutdown();
     }
-    if (mockSrv.joinable())
-        mockSrv.join();
 }
 
-void TestHostPersistsAnchorAcrossTrayHostToggle()
+TEST(DesktopAgentRacesTest, HostPersistsAnchorAcrossTrayHostToggle)
 {
-    const std::wstring cmdPipe = UniquePipe(L"AnchorCmd", 5), evtPipe = UniquePipe(L"AnchorEvt", 5);
+    const std::wstring cmdPipe = UniquePipe(L"AnchorCmd", 5);
+    const std::wstring evtPipe = UniquePipe(L"AnchorEvt", 5);
     const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(stop) << "create anchor stop event";
     const RECT anchor{120, 800, 420, 840};
     std::mutex mu;
     std::vector<RECT> appliedAnchors;
@@ -452,63 +589,72 @@ void TestHostPersistsAnchorAcrossTrayHostToggle()
         appliedAnchors.push_back(r);
     };
     std::atomic<int> hostExit{-1};
-    std::thread hostThread([&] { hostExit.store(RunDesktopAgentWithOptions(GetCurrentProcessId(), 505, GetModuleHandleW(nullptr), opts)); });
+    StopThreadGuard hostGuard;
+    hostGuard.stopEvent = stop.get();
+    hostGuard.th = std::thread([&] { hostExit.store(RunDesktopAgentWithOptions(GetCurrentProcessId(), 505, GetModuleHandleW(nullptr), opts)); });
 
     const winrt::handle pipe{ConnectSameUserPipeClient(cmdPipe, 3000, stop.get())};
-    Check(pipe.get() != INVALID_HANDLE_VALUE && pipe, "connected to anchor persistence test host");
-    if (pipe.get() != INVALID_HANDLE_VALUE) {
-        std::string rawReply;
-        AgentCommandReply reply;
-        const auto sendCmd = [&](const AgentCommandMessage& c) {
-            return SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(c), rawReply, 2000) && ValidateAndParseAgentCommandReply(rawReply, reply) &&
-                   reply.ok;
-        };
-        Check(sendCmd(AgentCommandMessage{AgentCommandType::SetTrayPlaces, 0, false, anchor}), "SetTrayPlaces before TrayHost created succeeded");
-        Check(sendCmd(AgentCommandMessage{AgentCommandType::SetTrayHosting, 0, true}), "SetTrayHosting(true) #1 succeeded");
-        Check(sendCmd(AgentCommandMessage{AgentCommandType::SetTrayHosting, 0, false}), "SetTrayHosting(false) succeeded");
-        Check(sendCmd(AgentCommandMessage{AgentCommandType::SetTrayHosting, 0, true}), "SetTrayHosting(true) #2 succeeded");
-        {
-            std::lock_guard lock(mu);
-            Check(appliedAnchors.size() == 2 && EqualRect(appliedAnchors.data(), &anchor) && EqualRect(&appliedAnchors[1], &anchor),
-                  "stored tray anchor applied on initial TrayHost creation and re-applied after toggle");
-        }
-        sendCmd(AgentCommandMessage{AgentCommandType::Quit});
+    ASSERT_TRUE(pipe.get() != INVALID_HANDLE_VALUE && pipe) << "connected to anchor persistence test host";
+    std::string rawReply;
+    AgentCommandReply reply;
+    const auto sendCmd = [&](const AgentCommandMessage& c) {
+        return SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(c), rawReply, 2000) && ValidateAndParseAgentCommandReply(rawReply, reply) &&
+               reply.ok;
+    };
+    EXPECT_TRUE(sendCmd(AgentCommandMessage{AgentCommandType::SetTrayPlaces, 0, false, anchor})) << "SetTrayPlaces before TrayHost created succeeded";
+    EXPECT_TRUE(sendCmd(AgentCommandMessage{AgentCommandType::SetTrayHosting, 0, true})) << "SetTrayHosting(true) #1 succeeded";
+    EXPECT_TRUE(sendCmd(AgentCommandMessage{AgentCommandType::SetTrayHosting, 0, false})) << "SetTrayHosting(false) succeeded";
+    EXPECT_TRUE(sendCmd(AgentCommandMessage{AgentCommandType::SetTrayHosting, 0, true})) << "SetTrayHosting(true) #2 succeeded";
+    {
+        std::lock_guard lock(mu);
+        EXPECT_TRUE(appliedAnchors.size() == 2 && EqualRect(appliedAnchors.data(), &anchor) && EqualRect(&appliedAnchors[1], &anchor))
+            << "stored tray anchor applied on initial TrayHost creation and re-applied after toggle";
     }
-    SetEvent(stop.get());
-    if (hostThread.joinable())
-        hostThread.join();
-    Check(hostExit.load() == 0, "anchor persistence host exited cleanly");
+    sendCmd(AgentCommandMessage{AgentCommandType::Quit});
+    hostGuard.StopAndJoin();
+    EXPECT_EQ(hostExit.load(), 0) << "anchor persistence host exited cleanly";
 }
 
-void TestFailedTrayHostStartReturnsNotOkAndRetries()
+TEST(DesktopAgentRacesTest, FailedTrayHostStartReturnsNotOkAndRetries)
 {
-    const std::wstring cmdPipe = UniquePipe(L"HostFailCmd", 6), evtPipe = UniquePipe(L"HostFailEvt", 6);
-    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    DesktopAgentHostOptions failOpts{cmdPipe, evtPipe, 5000, stop.get()};
-    failOpts.failTrayHostStartForTest = true;
-    std::atomic<int> hostExit{-1};
-    std::thread hostThread([&] { hostExit.store(RunDesktopAgentWithOptions(GetCurrentProcessId(), 506, GetModuleHandleW(nullptr), failOpts)); });
-    const winrt::handle pipe{ConnectSameUserPipeClient(cmdPipe, 3000, stop.get())};
-    Check(pipe.get() != INVALID_HANDLE_VALUE && pipe, "connected to failTrayHostStartForTest host");
-    if (pipe.get() != INVALID_HANDLE_VALUE) {
-        std::string rawReply;
-        AgentCommandReply reply;
-        Check(SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(AgentCommandMessage{AgentCommandType::SetTrayHosting, 0, true}), rawReply, 2000) &&
-                  ValidateAndParseAgentCommandReply(rawReply, reply) && !reply.ok && reply.error == L"tray_host_start_failed",
-              "failed TrayHost start replies ok=false with tray_host_start_failed");
-        SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(AgentCommandMessage{AgentCommandType::Quit}), rawReply, 2000);
+    {
+        const std::wstring cmdPipe = UniquePipe(L"HostFailCmd", 6);
+        const std::wstring evtPipe = UniquePipe(L"HostFailEvt", 6);
+        const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        ASSERT_TRUE(stop) << "create HostFail stop event";
+        DesktopAgentHostOptions failOpts{cmdPipe, evtPipe, 5000, stop.get()};
+        failOpts.failTrayHostStartForTest = true;
+        std::atomic<int> hostExit{-1};
+        StopThreadGuard hostGuard;
+        hostGuard.stopEvent = stop.get();
+        hostGuard.th = std::thread([&] { hostExit.store(RunDesktopAgentWithOptions(GetCurrentProcessId(), 506, GetModuleHandleW(nullptr), failOpts)); });
+        const winrt::handle pipe{ConnectSameUserPipeClient(cmdPipe, 3000, stop.get())};
+        EXPECT_TRUE(pipe.get() != INVALID_HANDLE_VALUE && pipe) << "connected to failTrayHostStartForTest host";
+        if (pipe.get() != INVALID_HANDLE_VALUE) {
+            std::string rawReply;
+            AgentCommandReply reply;
+            EXPECT_TRUE(
+                SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(AgentCommandMessage{AgentCommandType::SetTrayHosting, 0, true}), rawReply, 2000) &&
+                ValidateAndParseAgentCommandReply(rawReply, reply) && !reply.ok && reply.error == L"tray_host_start_failed")
+                << "failed TrayHost start replies ok=false with tray_host_start_failed";
+            SendPipeRequestOverlapped(pipe.get(), SerializeAgentCommand(AgentCommandMessage{AgentCommandType::Quit}), rawReply, 2000);
+        }
+        hostGuard.StopAndJoin();
+        EXPECT_EQ(hostExit.load(), 0) << "failTrayHostStartForTest host exited cleanly";
     }
-    SetEvent(stop.get());
-    if (hostThread.joinable())
-        hostThread.join();
-    Check(hostExit.load() == 0, "failTrayHostStartForTest host exited cleanly");
 
-    const std::wstring mCmd = UniquePipe(L"RetryHostCmd", 7), mEvt = UniquePipe(L"RetryHostEvt", 7);
+    const std::wstring mCmd = UniquePipe(L"RetryHostCmd", 7);
+    const std::wstring mEvt = UniquePipe(L"RetryHostEvt", 7);
     const DWORD selfPid = GetCurrentProcessId();
     constexpr uint64_t kGen = 507;
-    const winrt::handle mStop{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, mEv{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    std::atomic_int hostingOnCalls{0}, hostingOffCalls{0};
-    std::thread mockSrv([&] {
+    const winrt::handle mStop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle mEv{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(mStop && mEv) << "create retry host events";
+    std::atomic_int hostingOnCalls{0};
+    std::atomic_int hostingOffCalls{0};
+    StopThreadGuard mockSrvGuard;
+    mockSrvGuard.stopEvent = mStop.get();
+    mockSrvGuard.th = std::thread([&] {
         const winrt::handle srv{CreateSameUserNamedPipeServer(mCmd)};
         OVERLAPPED ov{};
         ov.hEvent = mEv.get();
@@ -522,52 +668,63 @@ void TestFailedTrayHostStartReturnsNotOkAndRetries()
                 break;
             AgentCommandReply r{true, selfPid, kGen};
             if (cmd.type == AgentCommandType::SetTrayHosting) {
-                if (cmd.hosting && hostingOnCalls.fetch_add(1) == 0)
-                    r.ok = false, r.error = L"tray_host_start_failed";
-                else if (!cmd.hosting && hostingOffCalls.fetch_add(1) == 0)
-                    r.ok = false, r.error = L"tray_host_stop_failed";
+                if (cmd.hosting && hostingOnCalls.fetch_add(1) == 0) {
+                    r.ok = false;
+                    r.error = L"tray_host_start_failed";
+                } else if (!cmd.hosting && hostingOffCalls.fetch_add(1) == 0) {
+                    r.ok = false;
+                    r.error = L"tray_host_stop_failed";
+                }
             }
             if (!WritePipeMessageOverlapped(srv.get(), ov, mStop.get(), SerializeAgentCommandReply(r)) || cmd.type == AgentCommandType::Quit)
                 break;
         }
         DisconnectNamedPipe(srv.get());
     });
-    DesktopAgentClientOptions cOpts{0,   selfPid, kGen, mCmd, mEvt, true, false, true, [](const std::wstring&, DWORD& e) -> HANDLE {
-                                        return e = 0, nullptr; },
+    DesktopAgentClientOptions cOpts{0,
+                                    selfPid,
+                                    kGen,
+                                    mCmd,
+                                    mEvt,
+                                    true,
+                                    false,
+                                    true,
+                                    [](const std::wstring&, DWORD& e) -> HANDLE {
+                                        e = 0;
+                                        return nullptr;
+                                    },
                                     3000};
     {
         DesktopAgentClient client({}, cOpts);
         TrayModel tray(nullptr, 0);
         tray.SetDesktopAgent(&client);
-        Check(WaitUntil([&] { return client.Running(); }, 4000), "retry-hosting client connected");
+        TrayAgentResetGuard resetGuard(&tray);
+        ASSERT_TRUE(WaitUntil([&] { return client.Running(); }, 4000)) << "retry-hosting client connected";
 
-        Check(ApplyTrayHostSetting(&tray, true), "first ApplyTrayHostSetting(true) sends command");
-        Check(hostingOnCalls.load() == 1 && !tray.Hosting() && !tray.HostingSynced(true) && !client.Hosting(),
-              "failed start leaves tray hosting unconfirmed and Hosting() false");
+        EXPECT_TRUE(ApplyTrayHostSetting(&tray, true)) << "first ApplyTrayHostSetting(true) sends command";
+        EXPECT_TRUE(hostingOnCalls.load() == 1 && !tray.Hosting() && !tray.HostingSynced(true) && !client.Hosting())
+            << "failed start leaves tray hosting unconfirmed and Hosting() false";
 
-        Check(ApplyTrayHostSetting(&tray, true), "re-applying identical trayHost=true retries after failure");
-        Check(hostingOnCalls.load() == 2 && tray.Hosting() && tray.HostingSynced(true) && client.Hosting(),
-              "retry via ApplyTrayHostSetting succeeds and confirms hosting");
+        EXPECT_TRUE(ApplyTrayHostSetting(&tray, true)) << "re-applying identical trayHost=true retries after failure";
+        EXPECT_TRUE(hostingOnCalls.load() == 2 && tray.Hosting() && tray.HostingSynced(true) && client.Hosting())
+            << "retry via ApplyTrayHostSetting succeeds and confirms hosting";
 
-        Check(!ApplyTrayHostSetting(&tray, true) && hostingOnCalls.load() == 2, "confirmed trayHost=true skips duplicate ApplyTrayHostSetting");
+        EXPECT_TRUE(!ApplyTrayHostSetting(&tray, true) && hostingOnCalls.load() == 2) << "confirmed trayHost=true skips duplicate ApplyTrayHostSetting";
 
-        Check(ApplyTrayHostSetting(&tray, false), "first ApplyTrayHostSetting(false) sends disable");
-        Check(hostingOffCalls.load() == 1 && !tray.Hosting() && !tray.HostingSynced(false), "failed disable stays unconfirmed");
+        EXPECT_TRUE(ApplyTrayHostSetting(&tray, false)) << "first ApplyTrayHostSetting(false) sends disable";
+        EXPECT_TRUE(hostingOffCalls.load() == 1 && !tray.Hosting() && !tray.HostingSynced(false)) << "failed disable stays unconfirmed";
 
-        Check(ApplyTrayHostSetting(&tray, false), "re-applying identical trayHost=false retries after failure");
-        Check(hostingOffCalls.load() == 2 && !tray.Hosting() && tray.HostingSynced(false), "retry disable confirms");
+        EXPECT_TRUE(ApplyTrayHostSetting(&tray, false)) << "re-applying identical trayHost=false retries after failure";
+        EXPECT_TRUE(hostingOffCalls.load() == 2 && !tray.Hosting() && tray.HostingSynced(false)) << "retry disable confirms";
 
-        Check(!ApplyTrayHostSetting(&tray, false) && hostingOffCalls.load() == 2, "confirmed trayHost=false skips duplicate ApplyTrayHostSetting");
+        EXPECT_TRUE(!ApplyTrayHostSetting(&tray, false) && hostingOffCalls.load() == 2) << "confirmed trayHost=false skips duplicate ApplyTrayHostSetting";
 
-        tray.SetDesktopAgent(nullptr);
         SetEvent(mStop.get());
         client.Shutdown();
     }
-    if (mockSrv.joinable())
-        mockSrv.join();
 }
 
-void TestProducerSnapshotSanitizesOverlongIdentityAndEnforcesWireBudget()
+TEST(DesktopAgentRacesTest, ProducerSnapshotSanitizesOverlongIdentityAndEnforcesWireBudget)
 {
     HostIcon badEmptyKey;
     badEmptyKey.key = L"";
@@ -593,23 +750,23 @@ void TestProducerSnapshotSanitizesOverlongIdentityAndEnforcesWireBudget()
     bool deferred = false;
     const AgentEventMessage sanitized = BuildAgentTraySnapshotEvent({badEmptyKey, badLongKey, overlongMeta}, false, TrayHostYieldReason::None, GetTickCount64(),
                                                                     1, 1300 * 1024, ackState, deferred);
-    Check(!deferred && sanitized.snapshot.icons.size() == 1, "BuildAgentTraySnapshotEvent drops empty/overlong keys");
+    ASSERT_TRUE(!deferred && sanitized.snapshot.icons.size() == 1) << "BuildAgentTraySnapshotEvent drops empty/overlong keys";
     const auto& dto = sanitized.snapshot.icons[0];
-    Check(dto.exe.empty() && dto.tip.empty() && dto.packageFamily.empty() && dto.imageIsFallback,
-          "overlong optional exe/tip/packageFamily omitted rather than truncated and imageIsFallback preserved");
+    EXPECT_TRUE(dto.exe.empty() && dto.tip.empty() && dto.packageFamily.empty() && dto.imageIsFallback)
+        << "overlong optional exe/tip/packageFamily omitted rather than truncated and imageIsFallback preserved";
     AgentEventMessage roundTripped;
     const std::string wire = SerializeAgentEvent(sanitized);
-    Check(wire.size() <= kMaxAgentMessageBytes && ValidateAndParseAgentEvent(wire, roundTripped) && roundTripped.snapshot.icons.size() == 1 &&
-              roundTripped.snapshot.icons[0].imageIsFallback,
-          "sanitized snapshot round-trips through wire parser with imageIsFallback");
+    EXPECT_TRUE(wire.size() <= kMaxAgentMessageBytes && ValidateAndParseAgentEvent(wire, roundTripped) && roundTripped.snapshot.icons.size() == 1 &&
+                roundTripped.snapshot.icons[0].imageIsFallback)
+        << "sanitized snapshot round-trips through wire parser with imageIsFallback";
 
     std::string badTypeWire = wire;
     const size_t fbPos = badTypeWire.find("\"imageIsFallback\":true");
-    Check(fbPos != std::string::npos, "imageIsFallback serialized on wire when true");
+    EXPECT_NE(fbPos, std::string::npos) << "imageIsFallback serialized on wire when true";
     if (fbPos != std::string::npos) {
         badTypeWire.replace(fbPos, 22, R"("imageIsFallback":"yes")");
         AgentEventMessage badParsed;
-        Check(!ValidateAndParseAgentEvent(badTypeWire, badParsed), "JsonToTrayIcon rejects non-boolean imageIsFallback");
+        EXPECT_FALSE(ValidateAndParseAgentEvent(badTypeWire, badParsed)) << "JsonToTrayIcon rejects non-boolean imageIsFallback";
     }
 
     // Multi-icon UTF-8-heavy snapshot exceeding 2 MiB: pass 1 sheds backmost bitmaps to fit wire budget,
@@ -634,55 +791,63 @@ void TestProducerSnapshotSanitizesOverlongIdentityAndEnforcesWireBudget()
         BuildAgentTraySnapshotEvent(heavy, false, TrayHostYieldReason::None, GetTickCount64(), 77, 10 * 1024 * 1024, ackState, pass1Deferred);
     const std::string pass1Wire = SerializeAgentEvent(pass1);
     AgentEventMessage pass1Parsed;
-    Check(pass1Deferred && pass1Wire.size() <= kMaxAgentMessageBytes && ValidateAndParseAgentEvent(pass1Wire, pass1Parsed),
-          "UTF-8-heavy multi-icon snapshot >2 MiB sheds bitmaps to stay within wire budget");
+    EXPECT_TRUE(pass1Deferred && pass1Wire.size() <= kMaxAgentMessageBytes && ValidateAndParseAgentEvent(pass1Wire, pass1Parsed))
+        << "UTF-8-heavy multi-icon snapshot >2 MiB sheds bitmaps to stay within wire budget";
     ackState.RecordAck(77, pass1.snapshot, true);
-    Check(ackState.HasUnconfirmedWithEmptyPixels(77, pass1.snapshot), "pass 1 leaves deferred icons unconfirmed");
+    EXPECT_TRUE(ackState.HasUnconfirmedWithEmptyPixels(77, pass1.snapshot)) << "pass 1 leaves deferred icons unconfirmed";
 
     bool pass2Deferred = false;
     const AgentEventMessage pass2 =
         BuildAgentTraySnapshotEvent(heavy, false, TrayHostYieldReason::None, GetTickCount64(), 77, 10 * 1024 * 1024, ackState, pass2Deferred);
     const std::string pass2Wire = SerializeAgentEvent(pass2);
-    Check(!pass2Deferred && pass2Wire.size() <= kMaxAgentMessageBytes && !pass2.snapshot.icons.back().pixels.empty(),
-          "pass 2 delivers remaining deferred bitmaps within wire budget");
+    EXPECT_TRUE(!pass2Deferred && pass2Wire.size() <= kMaxAgentMessageBytes && !pass2.snapshot.icons.back().pixels.empty())
+        << "pass 2 delivers remaining deferred bitmaps within wire budget";
     ackState.RecordAck(77, pass2.snapshot, true);
-    Check(!ackState.HasUnconfirmedWithEmptyPixels(77, pass2.snapshot), "all heavy icons confirmed after pass 2");
+    EXPECT_FALSE(ackState.HasUnconfirmedWithEmptyPixels(77, pass2.snapshot)) << "all heavy icons confirmed after pass 2";
 
     // Forward-progress test when metadata alone fits maxBytes, while adding 1 unconfirmed bitmap exceeds maxBytes:
     // producer trims optional metadata so the bitmap makes progress, then ACK restores full metadata cleanly.
     std::vector<HostIcon> tight(2);
     const auto smallPx = std::make_shared<const IconImage>(IconImage::FromBgra(24, 24, std::vector<uint8_t>(24 * 24 * 4, 0x33)));
     for (int i = 0; i < 2; ++i) {
-        tight[size_t(i)].key = L"hwnd:" + std::to_wstring(200 + i) + L":1";
-        tight[size_t(i)].hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(200 + i));
-        tight[size_t(i)].uid = 1, tight[size_t(i)].pid = 3000 + DWORD(i);
-        tight[size_t(i)].tip = std::wstring(1500, L'测'), tight[size_t(i)].exe = L"c:\\app\\tight" + std::to_wstring(i) + L".exe";
+        tight[static_cast<size_t>(i)].key = L"hwnd:" + std::to_wstring(200 + i) + L":1";
+        tight[static_cast<size_t>(i)].hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(200 + i));
+        tight[static_cast<size_t>(i)].uid = 1;
+        tight[static_cast<size_t>(i)].pid = 3000 + static_cast<DWORD>(i);
+        tight[static_cast<size_t>(i)].tip = std::wstring(1500, L'测');
+        tight[static_cast<size_t>(i)].exe = L"c:\\app\\tight" + std::to_wstring(i) + L".exe";
     }
     ackState.Reset();
     const size_t metaOnlyBytes =
         SerializeAgentEvent(BuildAgentTraySnapshotEvent(tight, false, TrayHostYieldReason::None, 1, 88, 10 * 1024 * 1024, ackState, deferred)).size();
-    tight[0].image = smallPx, tight[0].imageVersion = 501;
+    tight[0].image = smallPx;
+    tight[0].imageVersion = 501;
     const size_t tightLimit = metaOnlyBytes + 100;
     const AgentEventMessage tightPass1 =
         BuildAgentTraySnapshotEvent(tight, false, TrayHostYieldReason::None, 1, 88, 10 * 1024 * 1024, ackState, deferred, tightLimit);
-    Check(deferred && SerializeAgentEvent(tightPass1).size() <= tightLimit && !tightPass1.snapshot.icons[0].pixels.empty(),
-          "snapshot trims optional metadata to make forward progress on unconfirmed bitmap");
+    EXPECT_TRUE(deferred && SerializeAgentEvent(tightPass1).size() <= tightLimit && !tightPass1.snapshot.icons[0].pixels.empty())
+        << "snapshot trims optional metadata to make forward progress on unconfirmed bitmap";
     ackState.RecordAck(88, tightPass1.snapshot, true);
-    Check(!ackState.HasUnconfirmedWithEmptyPixels(88, tightPass1.snapshot), "unconfirmed bitmap set clears after ACK");
+    EXPECT_FALSE(ackState.HasUnconfirmedWithEmptyPixels(88, tightPass1.snapshot)) << "unconfirmed bitmap set clears after ACK";
     const AgentEventMessage tightPass2 =
         BuildAgentTraySnapshotEvent(tight, false, TrayHostYieldReason::None, 1, 88, 10 * 1024 * 1024, ackState, deferred, tightLimit);
-    Check(!deferred && SerializeAgentEvent(tightPass2).size() <= tightLimit && tightPass2.snapshot.icons[1].tip == tight[1].tip,
-          "confirmed steady-state restores full metadata within wire budget");
+    EXPECT_TRUE(!deferred && SerializeAgentEvent(tightPass2).size() <= tightLimit && tightPass2.snapshot.icons[1].tip == tight[1].tip)
+        << "confirmed steady-state restores full metadata within wire budget";
 }
 
-void TestOpenExistingSkipsUntrustedBorrowedIdentity()
+TEST(DesktopAgentRacesTest, OpenExistingSkipsUntrustedBorrowedIdentity)
 {
-    const std::wstring cmdPipe = UniquePipe(L"OpenExistCmd", 8), evtPipe = UniquePipe(L"OpenExistEvt", 8);
+    const std::wstring cmdPipe = UniquePipe(L"OpenExistCmd", 8);
+    const std::wstring evtPipe = UniquePipe(L"OpenExistEvt", 8);
     const DWORD selfPid = GetCurrentProcessId();
     constexpr uint64_t kGen = 508;
-    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle ev{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(stop && ev) << "create open-existing events";
     std::atomic_int traySendCount{0};
-    std::thread mockSrv([&] {
+    StopThreadGuard mockSrvGuard;
+    mockSrvGuard.stopEvent = stop.get();
+    mockSrvGuard.th = std::thread([&] {
         const winrt::handle srv{CreateSameUserNamedPipeServer(cmdPipe)};
         OVERLAPPED ov{};
         ov.hEvent = ev.get();
@@ -702,14 +867,25 @@ void TestOpenExistingSkipsUntrustedBorrowedIdentity()
         }
         DisconnectNamedPipe(srv.get());
     });
-    DesktopAgentClientOptions opts{
-        0, selfPid, kGen, cmdPipe, evtPipe, true, false, true, [](const std::wstring&, DWORD& e) -> HANDLE {
-                                       return e = 0, nullptr; }, 3000};
+    DesktopAgentClientOptions opts{0,
+                                   selfPid,
+                                   kGen,
+                                   cmdPipe,
+                                   evtPipe,
+                                   true,
+                                   false,
+                                   true,
+                                   [](const std::wstring&, DWORD& e) -> HANDLE {
+                                       e = 0;
+                                       return nullptr;
+                                   },
+                                   3000};
     {
         DesktopAgentClient client({}, opts);
         TrayModel tray(nullptr, 0);
         tray.SetDesktopAgent(&client);
-        Check(WaitUntil([&] { return client.Running(); }, 4000), "open-existing mock client connected");
+        TrayAgentResetGuard resetGuard(&tray);
+        ASSERT_TRUE(WaitUntil([&] { return client.Running(); }, 4000)) << "open-existing mock client connected";
 
         TrayIcon borrowed;
         borrowed.exe = L"c:\\atrium-test\\untrusted_test_app.exe";
@@ -717,43 +893,34 @@ void TestOpenExistingSkipsUntrustedBorrowedIdentity()
         borrowed.pid = 4242;
         borrowed.trustedIdentity = false;
         tray.SetSnapshotForTest({borrowed});
-        Check(!tray.OpenExisting(borrowed.exe) && traySendCount.load() == 0, "OpenExisting skips untrusted borrowed identity and sends 0 tray-send RPCs");
+        EXPECT_TRUE(!tray.OpenExisting(borrowed.exe) && traySendCount.load() == 0)
+            << "OpenExisting skips untrusted borrowed identity and sends 0 tray-send RPCs";
 
         borrowed.trustedIdentity = true;
         tray.SetSnapshotForTest({borrowed});
-        Check(tray.OpenExisting(borrowed.exe) && traySendCount.load() == 1, "OpenExisting routes trusted identity to OpenIcon and sends 1 tray-send RPC");
+        EXPECT_TRUE(tray.OpenExisting(borrowed.exe) && traySendCount.load() == 1)
+            << "OpenExisting routes trusted identity to OpenIcon and sends 1 tray-send RPC";
 
-        tray.SetDesktopAgent(nullptr);
         SetEvent(stop.get());
         client.Shutdown();
     }
-    if (mockSrv.joinable())
-        mockSrv.join();
 }
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argv && argc >= 7 && std::wstring_view(argv[1]) == L"--race-evt-child") {
-        const int code = RunRaceChild(argc, argv);
-        LocalFree(static_cast<HLOCAL>(argv));
-        return code;
-    }
-    if (argv)
-        LocalFree(static_cast<HLOCAL>(argv));
+    int childExit = 0;
+    if (MaybeRunChildProcess(childExit))
+        return childExit;
 
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
-    TestEvtStaleMessageReadBeforeExitCannotWriteBack();
-    TestReplayDoesNotOverwriteNewerHostingAndAnchor();
-    TestDropEpochRejectedAfterAgentExit();
-    TestLostReplyDoesNotSkipDisableOrClear();
-    TestHostPersistsAnchorAcrossTrayHostToggle();
-    TestFailedTrayHostStartReturnsNotOkAndRetries();
-    TestProducerSnapshotSanitizesOverlongIdentityAndEnforcesWireBudget();
-    TestOpenExistingSkipsUntrustedBorrowedIdentity();
-    winrt::uninit_apartment();
-    return g_failures == 0 ? 0 : 1;
+    struct MtaGuard {
+        MtaGuard() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
+        ~MtaGuard() { winrt::uninit_apartment(); }
+        MtaGuard(const MtaGuard&) = delete;
+        MtaGuard& operator=(const MtaGuard&) = delete;
+    } mta;
+
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -80,7 +80,7 @@ bool ShouldBreakWeChatCooldown(WeChatBusyState prev, WeChatBusyState now);
 struct WeChatThrottleOutput {
     DWORD waitMs = 0;
     bool requeueFlashWake = false;
-    // Retained only for throttle-contract tests; PollWeChatInstance preserves reading/baseline (#190).
+    // Retained only for throttle-contract tests; PollInstance preserves reading/baseline (#190).
     bool clearReadingAndBaseline = false;
     ULONGLONG nextBusyUntilTick = 0;
     bool nextSampledWhileBusy = false;
@@ -100,6 +100,7 @@ public:
     // WeChat flashed for a message: read its chat list now.
     void Wake()
     {
+        lastFlash_ = GetTickCount64();
         wakePending_ = true;
         SetEvent(wake_);
     }
@@ -120,12 +121,23 @@ public:
             SetEvent(wake_);
     }
     void SetPostCards(bool on) { postCards_ = on; }
+    void SetReadDb(bool on)
+    {
+        if (readDb_.exchange(on) != on && wake_)
+            SetEvent(wake_);
+    }
     void OpenChat(const std::wstring& chat, DWORD pid = 0);
 
 private:
+    struct WeChatInstance;
     struct LoopState;
     void Run();
     void PublishStatus(std::set<DWORD> activeReading, int totalUnread);
+    void HandlePendingOpen(IUIAutomation* uia, IUIAutomationCondition* cells, LoopState& loop);
+    void PublishInstanceRows(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, const std::vector<std::pair<std::wstring, WeChatRow>>& rows,
+                             int nextState);
+    bool PollInstanceDb(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy);
+    bool PollInstance(IUIAutomation* uia, IUIAutomationCondition* cells, WeChatInstance& inst, LoopState& loop, DWORD& nextWaitMs);
     DWORD StepInstances(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAutomationCacheRequest* cache, LoopState& loop, ULONGLONG tick);
     HWND notify_;
     UINT msg_;
@@ -134,8 +146,10 @@ private:
     std::atomic<bool> reading_{false};
     std::atomic<bool> blockOfficial_{false};
     std::atomic<bool> postCards_{true};
+    std::atomic<bool> readDb_{false};
     std::atomic<int> unread_{0};
     std::atomic<bool> wakePending_{false};
+    std::atomic<ULONGLONG> lastFlash_{0}; // GetTickCount64 of WeChat's last flash (Wake)
     mutable std::mutex readingMu_;
     std::set<DWORD> readingPids_;
     std::mutex openMu_;
@@ -144,16 +158,5 @@ private:
     HANDLE wake_ = nullptr;
     std::thread thread_;
 };
-
-namespace detail {
-WeChatBusyState QueryWeChatBusyStateForPid(DWORD pid);
-WeChatBusyState QueryWeChatBusyState(const std::vector<std::pair<DWORD, std::wstring>>& procs);
-bool ShouldReadWeChatWindow(HWND h, DWORD pid, bool* hung = nullptr);
-std::vector<HWND> WeChatWindows(DWORD pid, bool& anyHung);
-void DiscoverWeChatProcesses(std::vector<std::pair<DWORD, std::wstring>>& procs);
-void HandlePendingWeChatOpen(IUIAutomation* uia, IUIAutomationCondition* cells, HANDLE wake, const std::atomic<bool>& stop, std::mutex& openMu,
-                             std::wstring& pendingOpenChat, DWORD& pendingOpenPid, std::vector<std::pair<DWORD, std::wstring>>& procs,
-                             std::map<DWORD, HWND>& lastMainByPid, uint32_t& loggedMask);
-} // namespace detail
 
 } // namespace atrium

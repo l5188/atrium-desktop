@@ -23,6 +23,7 @@
 #include "bar_edge.h"
 #include "motion.h"
 #include "shell/task_model.h"
+#include "ui/stage_displays.h"
 #include "ui/stage_merge.h"
 #include "ui/stage_scroll.h"
 #include "ui/stage_open.h"
@@ -55,10 +56,19 @@ template<class Writer> [[nodiscard]] bool SaveStageState(const std::wstring& tex
 
 class StageManager {
 public:
-    StageManager(HINSTANCE instance, TaskModel& tasks);
+    StageManager(HINSTANCE instance, TaskModel& tasks, std::wstring displayId = {});
     ~StageManager();
     StageManager(const StageManager&) = delete;
     StageManager& operator=(const StageManager&) = delete;
+
+    const std::wstring& DisplayId() const { return displayId_; }
+    HMONITOR Monitor() const { return monitor_; }
+    bool OnRight() const { return onRight_; }
+    void LoadState(const StageDisplaySavedState& state);
+    StageDisplaySavedState ExportState() const;
+    void ReleaseWindow(HWND window);
+    std::function<void()> onStateChanged;
+    std::function<void(HWND)> onWindowClaimed;
 
     void SetEnabled(bool on);
     bool Enabled() const { return enabled_; }
@@ -84,6 +94,7 @@ public:
     void SetAvoid(bool on) { avoid_ = on; } // stageAvoid: a window taking the stage over the strip moves beside it
     void SetCloseButton(bool on); // stageCloseButton: a card under the pointer shows a cross that closes its windows
     void SetScrollWrap(bool on);  // stageScrollWrap: scrolling the strip wraps past the last card back to the first
+    void SetNotFullscreen(bool on) { notFullscreen_ = on; } // stageNotFullscreen: the flight layer a pixel short (Launch)
     // A window coming back from the strip will fill this monitor (maximized): the bar may go at once.
     std::function<void(HMONITOR)> onCoverSoon;
     void MoveSize(HWND window, bool start) { start ? BeginDrag(window) : FinishDrag(window); } // EVENT_SYSTEM_MOVESIZESTART/END
@@ -169,13 +180,12 @@ private:
     static bool HasKey(const Set& set, const std::wstring& key);
     static void CollectEntryIconKeys(const std::vector<std::wstring>& keys, int iconPx, size_t maxIcons, std::unordered_set<std::wstring>& out);
     static int NearestWindowDepth(const std::unordered_map<HWND, int>& depth, const std::unordered_map<HWND, Parked>& parked, const Set& set);
-    void SyncMoveHook();
-    // A window being dragged (stage_drag.cpp): which group it is over, and what happens where it lands.
+    // A window being dragged (stage_manager.cpp): which group it is over, and what happens where it lands.
     void BeginDrag(HWND window);
     void StepDrag(POINT screen);
     void FinishDrag(HWND window);
     void CancelDrag();
-    // The cards' close buttons (stage_close.cpp): painted at `corner` (the front picture's top right, the
+    // The cards' close buttons (stage_paint.cpp / stage_manager.cpp): painted at `corner` (the front picture's top right, the
     // card's own coordinates) and kept for the pointer at `at` (where it shows); the pointer's messages.
     void PaintClose(Canvas& c, Entry& e, int index, D2D1_POINT_2F corner, D2D1_POINT_2F at, float shown);
     int CloseAt(POINT pt) const;
@@ -210,7 +220,7 @@ private:
     void RequestPicture(HWND window, bool urgent = false);
     void SetLarge(Flight& f);  // the flight's large picture, if the window has one
     bool Beside(RECT& frame) const { return enabled_ && avoid_ && !autoHide_ && !IsRectEmpty(&rect_) && StageBesideRect(frame, Zone(), WorkArea(), onRight_); }
-    void MoveBeside(HWND window);   // the window beside the strip (minimized: where it comes back)
+    void MoveBeside(HWND window, bool allowCrossMonitor = false); // the window beside the strip (minimized: where it comes back)
     void ForgetImages(const std::wstring& key, bool large)
     {
         surface_.ForgetImage(key);
@@ -232,9 +242,9 @@ private:
     }
     static void ShowQuietly(HWND h);
     void ActionWorker();
-    void Save();
+    void NotifyStateChanged();
+    void ReleaseMovedOffWindows();
     std::vector<HWND> ParkedInOrder() const; // put away first, first
-    void Load();
     int Capacity() const;
 
     // The strip.
@@ -304,21 +314,21 @@ private:
     WindowSnapshots snapshots_;
     winrt::com_ptr<IVirtualDesktopManager> desktops_; // the strip shows the current virtual desktop's windows
     bool enabled_ = false, onRight_ = false, autoHide_ = false, minimizeToStrip_ = false, dragMerge_ = true, closeButton_ = true, scrollWrap_ = true,
-         avoid_ = true;
+         avoid_ = true, notFullscreen_ = true;
     int closeHot_ = -1, closePressed_ = -1; // the card whose close button is under the pointer, pressed
     BarEdge barEdge_ = BarEdge::Bottom;
     std::unordered_map<HWND, RECT> up_; // the stage's windows up on this screen at the last look, and where (px)
     std::unordered_map<HWND, ULONGLONG> restoring_; // unparked without a picture, waiting to finish restoring
-    HWINEVENTHOOK minimizeHook_ = nullptr, moveHook_ = nullptr;
     HWND dragWindow_ = nullptr;
     std::wstring dragKey_;
     RECT dragStart_{};
     HWND front_ = nullptr;    // the stage's window in front at the last look
     ULONGLONG frontSince_ = 0; // since when (its picture waits until it has drawn itself)
     bool applied_ = false;             // the settings have said once whether it is on
-    std::wstring saved_;               // stage.json as last written
+    std::wstring displayId_;
     HWND raise_ = nullptr;             // to put back on top once the windows coming back have
     HMONITOR monitor_ = nullptr;
+    HMONITOR desktopFgMonitor_ = nullptr;
     std::vector<TaskItem> items_;
     Set stage_;                        // the apps on the stage
     std::vector<Set> recent_;          // waiting sets, most recent first

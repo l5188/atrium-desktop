@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <thread>
@@ -108,20 +109,34 @@ private:
         bool flashing = false;
     };
 
+    struct LaunchedProcess {
+        std::wstring exePath;
+        std::wstring spawnNonce;
+        FILETIME spawnFloor{};
+        HANDLE handle = nullptr;
+        DWORD pid = 0;
+        FILETIME creation{};
+        bool requireNonElevated = false;
+    };
+
+    struct AttachedPeer {
+        winrt::handle proc;
+        DWORD pid = 0;
+        bool rejected = false;
+    };
+
     enum class SendCommandOutcome { Succeeded, RejectedBeforeWrite, FailedOrTimedOutAfterWrite };
 
     void EvtServerLoop();
-    void ServeEvtPipe(HANDLE pipe);
+    bool ServeEvtPipe(HANDLE pipe);
     bool VerifyEvtPeer(HANDLE pipe, uint64_t& verifiedEpochOut);
     bool IsEvtEpochValidLocked(uint64_t verifiedEpoch) const;
     bool ApplyTraySnapshot(const AgentTraySnapshot& snapshot, uint64_t verifiedEpoch, bool& yieldChangedOut);
-    AgentEventReply HandleDragOrDropEvent(const AgentEventMessage& evt, uint64_t verifiedEpoch, bool& epochValidOut);
     AgentEventReply HandleEvent(const AgentEventMessage& evt, uint64_t verifiedEpoch, bool& epochValidOut);
 
     void SupervisorLoop();
     bool SpawnAndConnect(winrt::handle& procOut, DWORD& pidOut);
-    int TryAttachCmdPeer(HANDLE pipe, const std::wstring& exePath, const std::wstring& spawnNonce, const FILETIME& spawnFloor, HANDLE launchedHandle,
-                         DWORD launchedPid, const FILETIME& launchedCreation, bool requireNonElevated, winrt::handle& procOut, DWORD& pidOut);
+    std::optional<AttachedPeer> TryAttachCmdPeer(HANDLE pipe, const LaunchedProcess& launched);
     void ReplayDesiredState();
     template<class PullFn, class CommitFn> void FlushDesiredLoop(DWORD timeoutMs, PullFn&& pull, CommitFn&& commit);
     void FlushTrayHosting();
@@ -178,6 +193,7 @@ private:
     std::mutex activeEvtPipeMutex_;
     HANDLE activeEvtPipe_ = INVALID_HANDLE_VALUE;
     HANDLE activeEvtCancelEvent_ = nullptr;
+    RateLimitedLogGate evtLogGate_{5000};
     std::mutex cmdPipeMutex_;
     HANDLE cmdPipe_ = INVALID_HANDLE_VALUE;
     uint64_t cmdPipeEpoch_ = 0;

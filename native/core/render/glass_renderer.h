@@ -94,14 +94,18 @@ inline bool IsPresentReadyStalled(bool ready, double nowMs, double& stalledSince
 class GlassRenderer {
 public:
     static constexpr int kPad = 64; // backdrop margin for refraction and blur
+    struct Offscreen {};
 
     // topmost: the composition target's layer. A popup window has two: the
     // glass below (topmost = false) and its content drawn by Surface above.
     // overlay: whether Present draws a Direct2D overlay (the popups' glass does not).
     GlassRenderer(Gpu gpu, HWND hwnd, int width, int height, bool topmost = true, bool overlay = true, bool alignedBackdrop = false);
+    GlassRenderer(Offscreen, Gpu gpu, int width, int height, bool overlay = true, bool alignedBackdrop = false);
     ~GlassRenderer();
     GlassRenderer(const GlassRenderer&) = delete;
     GlassRenderer& operator=(const GlassRenderer&) = delete;
+
+    ID3D11Texture2D* OffscreenTarget() const { return offscreenBack_.get(); }
 
     void Resize(int width, int height);
     void Commit();
@@ -139,6 +143,8 @@ public:
     IDWriteFactory3* DWrite() const { return dwrite_.get(); }
 
 private:
+    void InitPipeline(bool overlay);
+    void CreateOffscreenTarget();
     void CreateSizeDependent();
     void PrepareBackdrop();
     void ExtendBackdropEdges(ID3D11Texture2D* frame, const D3D11_TEXTURE2D_DESC& source, int x, int y);
@@ -156,6 +162,7 @@ private:
     UINT roiW_ = 0, roiH_ = 0;
     POINT roiOrigin_{kPad, kPad};
     winrt::com_ptr<IDXGISwapChain1> swap_;
+    winrt::com_ptr<ID3D11Texture2D> offscreenBack_;
     // Views of the back buffer (buffer 0 is always the one to draw in): made
     // once, dropped before the buffers are resized.
     winrt::com_ptr<ID3D11RenderTargetView> rtv_;

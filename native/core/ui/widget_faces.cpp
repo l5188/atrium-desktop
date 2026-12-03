@@ -77,7 +77,9 @@ const wchar_t* const kWeekShortEn[] = {L"M", L"T", L"W", L"T", L"F", L"S", L"S"}
 const wchar_t* const kMonths[] = {L"一月", L"二月", L"三月", L"四月", L"五月", L"六月", L"七月", L"八月", L"九月", L"十月", L"十一月", L"十二月"};
 const wchar_t* const kMonthsEn[] = {L"January", L"February", L"March",     L"April",   L"May",      L"June",
                                     L"July",    L"August",   L"September", L"October", L"November", L"December"};
-const wchar_t* WeekLong(int wd) { return WidgetWeekLong(wd); }
+const wchar_t* WeekLong(int wd) { return LanguageIsEnglish() ? Tr(kWeekLongEn[wd]) : kWeekLong[wd]; }
+const wchar_t* WeekShort(int wd) { return LanguageIsEnglish() ? kWeekShortEn[wd] : kWeekShort[wd]; }
+const wchar_t* MonthName(int m) { return LanguageIsEnglish() ? Tr(kMonthsEn[std::clamp(m, 1, 12) - 1]) : kMonths[std::clamp(m, 1, 12) - 1]; }
 
 bool ZoneInfo(const wchar_t* key, DYNAMIC_TIME_ZONE_INFORMATION& out)
 {
@@ -128,10 +130,6 @@ SYSTEMTIME CityTime(const std::wstring& name, const SYSTEMTIME& now, std::wstrin
 }
 
 } // namespace
-
-const wchar_t* WidgetWeekLong(int wd) { return LanguageIsEnglish() ? Tr(kWeekLongEn[wd]) : kWeekLong[wd]; }
-const wchar_t* WidgetWeekShort(int wd) { return LanguageIsEnglish() ? kWeekShortEn[wd] : kWeekShort[wd]; }
-const wchar_t* WidgetMonthName(int m) { return LanguageIsEnglish() ? Tr(kMonthsEn[std::clamp(m, 1, 12) - 1]) : kMonths[std::clamp(m, 1, 12) - 1]; }
 
 const std::vector<WorldCity>& WorldCities()
 {
@@ -216,7 +214,7 @@ void ClockFace(Canvas& c, float cx, float cy, float rad, const SYSTEMTIME& t, co
     c.Circle(cx, cy, std::max(0.8f, rad * 0.016f), face);
 }
 
-constexpr float kPad = kWidgetPad;
+constexpr float kPad = 14.f;
 
 void PaintClock(Canvas& c, WidgetSize size, const WidgetContent& content, const WidgetWorld& w, const Pal& p, float fw, float fh)
 {
@@ -271,6 +269,118 @@ void PaintDigital(Canvas& c, WidgetSize size, const WidgetContent& content, cons
         c.Text(when, D2D1::RectF(x0, y + rowH / 2, fw - kPad - 70, y + rowH - 4), 10.5f, p.sub);
         c.Text(HourMinute(ct), D2D1::RectF(fw - kPad - 80, y, fw - kPad, y + rowH), 22, p.text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 2);
     }
+}
+
+int FirstWeekday()
+{
+    DWORD fd = 0;
+    if (GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER, reinterpret_cast<LPWSTR>(&fd), 2))
+        return int(fd % 7);
+    return 0;
+}
+
+std::wstring CalendarLargeHead(const WidgetWorld& w, const SYSTEMTIME& now)
+{
+    std::wstring lunarToday = w.lunar ? w.lunar->MonthDay(now.wYear, now.wMonth, now.wDay) : std::wstring();
+    if (LanguageIsEnglish())
+        return std::to_wstring(now.wYear) + (lunarToday.empty() ? std::wstring() : L" · " + lunarToday);
+    return std::to_wstring(now.wYear) + L"年" + (lunarToday.empty() ? std::wstring() : L" · 农历" + lunarToday);
+}
+
+void PaintCalendarLargeCell(Canvas& c, const WidgetWorld& w, const Pal& p, int first, int lead, int d, float gx, float y, float cw, float rh)
+{
+    const SYSTEMTIME& now = w.now;
+    const int cell = lead + d - 1, row = cell / 7;
+    const float x0 = gx + float(cell % 7) * cw, y0 = y + float(row) * rh, cx = x0 + cw / 2;
+    const bool today = d == now.wDay, weekend = (first + cell % 7) % 7 >= 5;
+    if (today)
+        c.Fill(D2D1::RectF(cx - 18, y0 + 1, cx + 18, y0 + rh - 1), 10, p.blue);
+    const D2D1_COLOR_F ink = today ? p.onAccent : weekend ? p.sub : p.text;
+    c.Text(std::to_wstring(d), D2D1::RectF(x0, y0, x0 + cw, y0 + rh * 0.56f), 14, ink, today ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
+    bool festival = false;
+    const std::wstring label = w.lunar ? w.lunar->DayLabel(now.wYear, now.wMonth, WORD(d), &festival) : std::wstring();
+    const D2D1_COLOR_F lunarInk = today ? Alpha(p.onAccent, 0.85f) : festival ? p.blue : p.sub;
+    c.Text(label, D2D1::RectF(x0, y0 + rh * 0.48f, x0 + cw, y0 + rh - 5), 9, lunarInk, DWRITE_FONT_WEIGHT_NORMAL, 1);
+}
+
+void PaintCalendarLarge(Canvas& c, const WidgetWorld& w, const Pal& p, int first, int lead, int days, float fw, float fh)
+{
+    const SYSTEMTIME& now = w.now;
+    c.Text(MonthName(now.wMonth), D2D1::RectF(kPad + 4, kPad, fw / 2, kPad + 22), 16, p.blue, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    c.Text(CalendarLargeHead(w, now), D2D1::RectF(fw / 2 - 40, kPad, fw - kPad - 4, kPad + 22), 11.5f, p.sub, DWRITE_FONT_WEIGHT_NORMAL, 2);
+    const float gx = kPad, gw = fw - 2 * kPad, cw = gw / 7;
+    float y = kPad + 28;
+    for (int i = 0; i < 7; ++i)
+        c.Text(WeekShort((first + i) % 7), D2D1::RectF(gx + float(i) * cw, y, gx + float(i + 1) * cw, y + 16), 10.5f, p.sub, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
+    y += 20;
+    const int rows = (lead + days + 6) / 7;
+    const float rh = (fh - kPad - y) / float(std::max(rows, 5));
+    for (int d = 1; d <= days; ++d)
+        PaintCalendarLargeCell(c, w, p, first, lead, d, gx, y, cw, rh);
+}
+
+void PaintCalendarLeft(Canvas& c, const WidgetWorld& w, const Pal& p, float leftW, float fh)
+{
+    const SYSTEMTIME& now = w.now;
+    const int wd = Weekday(now.wYear, now.wMonth, now.wDay);
+    c.Text(WeekLong(wd), D2D1::RectF(kPad + 2, kPad, kPad + leftW, kPad + 20), 14, p.blue, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    c.Text(std::to_wstring(now.wDay), D2D1::RectF(kPad, kPad + 16, kPad + leftW, kPad + 80), 54, p.text, DWRITE_FONT_WEIGHT_NORMAL);
+    bool festival = false;
+    const std::wstring label = w.lunar ? w.lunar->DayLabel(now.wYear, now.wMonth, now.wDay, &festival) : std::wstring();
+    const std::wstring lunar = w.lunar ? w.lunar->MonthDay(now.wYear, now.wMonth, now.wDay) : std::wstring();
+    const std::wstring lunarLine = LanguageIsEnglish() ? lunar : (lunar.empty() ? std::wstring() : L"农历" + lunar);
+    c.Text(lunar.empty() ? std::wstring(MonthName(now.wMonth)) : lunarLine, D2D1::RectF(kPad + 2, fh - kPad - 40, kPad + leftW, fh - kPad - 20), 12.5f, p.text,
+           DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    const std::wstring yearMonth =
+        LanguageIsEnglish() ? std::to_wstring(now.wYear) + L" " + MonthName(now.wMonth) : std::to_wstring(now.wYear) + L"年" + MonthName(now.wMonth);
+    c.Text(festival ? label : yearMonth, D2D1::RectF(kPad + 2, fh - kPad - 20, kPad + leftW, fh - kPad), 12, festival ? p.blue : p.sub,
+           DWRITE_FONT_WEIGHT_NORMAL);
+}
+
+void PaintCalendarCompactMonth(Canvas& c, const SYSTEMTIME& now, const Pal& p, int first, int lead, int days, float gx, float gw, float fh)
+{
+    // The month: weekday initials, the days, today in a red disc.
+    const float cw = gw / 7;
+    c.Text(MonthName(now.wMonth), D2D1::RectF(gx + 4, kPad - 1, gx + gw, kPad + 17), 12.5f, p.blue, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    float y = kPad + 20;
+    for (int i = 0; i < 7; ++i)
+        c.Text(WeekShort((first + i) % 7), D2D1::RectF(gx + float(i) * cw, y, gx + float(i + 1) * cw, y + 14), 9.5f, p.sub, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
+    y += 16;
+    const int rows = (lead + days + 6) / 7;
+    const float rh = std::min(17.f, (fh - kPad - y) / float(rows));
+    for (int d = 1; d <= days; ++d) {
+        const int cell = lead + d - 1, row = cell / 7;
+        const float x0 = gx + float(cell % 7) * cw, y0 = y + float(row) * rh, cx = x0 + cw / 2, cy = y0 + rh / 2;
+        const bool today = d == now.wDay;
+        if (today)
+            c.Circle(cx, cy, rh / 2 + 0.5f, p.blue);
+        const bool weekend = (first + cell % 7) % 7 >= 5;
+        const D2D1_COLOR_F ink = today ? p.onAccent : weekend ? p.sub : p.text;
+        // MiSans centres its figures in the line box (ascent 1.044, descent 0.282, figures 0.76
+        // high): the box centred on the disc centres the digits.
+        c.Text(std::to_wstring(d), D2D1::RectF(x0, cy - rh / 2, x0 + cw, cy + rh / 2), 10.5f, ink,
+               today ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
+    }
+}
+
+// The day: the weekday in red, the date large, the lunar date (a festival in
+// red); the medium one adds the month, the large one is the month with the
+// lunar day under every date.
+void PaintCalendarFace(Canvas& c, WidgetSize size, const WidgetWorld& w, const Pal& p, float fw, float fh)
+{
+    const SYSTEMTIME& now = w.now;
+    const int first = FirstWeekday();
+    const int lead = (Weekday(now.wYear, now.wMonth, 1) - first + 7) % 7, days = DaysIn(now.wYear, now.wMonth);
+    if (size == WidgetSize::Large) {
+        PaintCalendarLarge(c, w, p, first, lead, days, fw, fh);
+        return;
+    }
+    const float leftW = size == WidgetSize::Small ? fw - 2 * kPad : 126;
+    PaintCalendarLeft(c, w, p, leftW, fh);
+    if (size == WidgetSize::Small)
+        return;
+    const float gx = kPad + leftW + 6, gw = fw - kPad - gx;
+    PaintCalendarCompactMonth(c, now, p, first, lead, days, gx, gw, fh);
 }
 
 // Batteries: a ring round the computer, the level under it.
@@ -395,9 +505,156 @@ void PaintBluetooth(Canvas& c, WidgetSize size, const WidgetWorld& w, const Pal&
     }
 }
 
-// A note: its title, then the text; while editing, the caret, and the text
-// scrolled up when the caret goes below the card.
-void PaintNotes(Canvas& c, const WidgetContent& n, const Pal& p, float fw, float fh, std::vector<WidgetHit>& hits)
+// A rate as a person reads it: "12.4" beside "MB/s". MiSans' figures are tabular, so the digits
+// keep their width and the unit does not jump about from second to second.
+void RateParts(double bps, std::wstring& value, std::wstring& unit)
+{
+    wchar_t b[24] = {};
+    const double v = std::max(0.0, bps);
+    if (v < 1024.0) {
+        swprintf_s(b, L"%d", int(std::lround(v)));
+        unit = L"B/s";
+    } else if (v < 1024.0 * 1024.0) {
+        swprintf_s(b, L"%.1f", v / 1024.0);
+        unit = L"KB/s";
+    } else if (v < 1024.0 * 1024.0 * 1024.0) {
+        swprintf_s(b, L"%.1f", v / (1024.0 * 1024.0));
+        unit = L"MB/s";
+    } else {
+        swprintf_s(b, L"%.1f", v / (1024.0 * 1024.0 * 1024.0));
+        unit = L"GB/s";
+    }
+    value = b;
+}
+
+// A count of bytes: "1.24 GB", "86.0 MB", "512 KB".
+std::wstring BytesText(double bytes)
+{
+    wchar_t b[32] = {};
+    if (bytes < 1024.0)
+        swprintf_s(b, L"%d B", int(std::lround(bytes)));
+    else if (bytes < 1024.0 * 1024.0)
+        swprintf_s(b, L"%.0f KB", bytes / 1024.0);
+    else if (bytes < 1024.0 * 1024.0 * 1024.0)
+        swprintf_s(b, L"%.1f MB", bytes / (1024.0 * 1024.0));
+    else
+        swprintf_s(b, L"%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    return b;
+}
+
+// The speed the link negotiated: "1.0 Gbps", "866 Mbps"; nothing where Windows does not say (a VPN).
+std::wstring LinkText(double mbps)
+{
+    if (mbps <= 0)
+        return {};
+    wchar_t b[24] = {};
+    if (mbps >= 1000.0)
+        swprintf_s(b, L"%.1f Gbps", mbps / 1000.0);
+    else
+        swprintf_s(b, L"%.0f Mbps", mbps);
+    return b;
+}
+
+// A rate's arrow: a shaft and two head strokes, down for what comes in, up for what goes out.
+void RateArrow(Canvas& c, float cx, float cy, float r, bool down, D2D1_COLOR_F ink)
+{
+    const float w = std::max(1.2f, r * 0.34f);
+    const float tip = down ? cy + r : cy - r, tail = down ? cy - r : cy + r;
+    const float head = down ? tip - r * 0.6f : tip + r * 0.6f;
+    c.Capsule(cx, tail, cx, tip, ink, w);
+    c.Capsule(cx, tip, cx - r * 0.62f, head, ink, w);
+    c.Capsule(cx, tip, cx + r * 0.62f, head, ink, w);
+}
+
+// The top of the graph: the fastest second of the window, rounded up to 1, 2 or 5 times a power of
+// ten. An idle link keeps a floor, so its few hundred bytes do not fill the chart.
+float GraphTop(const std::vector<NetworkRate>& h)
+{
+    float peak = 0;
+    for (const NetworkRate& r : h)
+        peak = std::max({peak, r.down, r.up});
+    if (peak <= 16384.f)
+        return 16384.f;
+    const float e = std::pow(10.f, std::floor(std::log10(peak)));
+    const float m = peak / e;
+    return (m <= 1.f ? 1.f : m <= 2.f ? 2.f : m <= 5.f ? 5.f : 10.f) * e;
+}
+
+// One series of the graph: a line of capsules with the newest second on the right edge, so the
+// minute fills in from the right instead of two points stretching across the whole width.
+void GraphLine(Canvas& c, const std::vector<NetworkRate>& h, bool out, float l, float t, float r, float b, float top, D2D1_COLOR_F ink)
+{
+    const size_t n = h.size();
+    if (n < 2)
+        return;
+    auto y = [&](const NetworkRate& s) { return b - (b - t) * std::min(std::max(out ? s.up : s.down, 0.f), top) / top; };
+    const float step = (r - l) / float(kNetworkPoints - 1), x0 = r - step * float(n - 1);
+    for (size_t i = 1; i < n; ++i)
+        c.Capsule(x0 + step * float(i - 1), y(h[i - 1]), x0 + step * float(i), y(h[i]), ink, 1.6f);
+    c.Circle(r, y(h[n - 1]), 1.8f, ink);
+}
+
+// A rate: its arrow, then the value at `font` with the unit on the same baseline. MiSans' line
+// box is 1.326 em and its baseline 1.044 em down, so the unit is centred that much lower.
+void PaintRateLine(Canvas& c, const Pal& p, float fw, float pad, float top, float bottom, double bps, bool out, float arrow, float font, float unitSize,
+                   D2D1_COLOR_F seriesInk)
+{
+    std::wstring value, unit;
+    RateParts(bps, value, unit);
+    const float cy = (top + bottom) / 2, x0 = pad + 2;
+    RateArrow(c, x0 + arrow, cy, arrow, !out, seriesInk);
+    const float x = x0 + 2 * arrow + 9;
+    c.Text(value, D2D1::RectF(x, top, fw - pad, bottom), font, p.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    const float tw = c.TextWidth(value, font, DWRITE_FONT_WEIGHT_SEMI_BOLD), shift = 0.381f * (font - unitSize);
+    c.Text(unit, D2D1::RectF(x + tw + 4, top + shift, x + tw + 4 + unitSize * 5, bottom + shift), unitSize, p.sub, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+}
+
+// The link's traffic: what comes in and what goes out, each with its arrow, the last minute of both
+// under them, and the adapter with the speed it negotiated. The medium one adds this session's totals.
+void PaintNetworkFace(Canvas& c, WidgetSize size, const WidgetWorld& w, const Pal& p, float fw, float fh)
+{
+    const NetworkMonitor* n = w.network;
+    const bool compact = size == WidgetSize::Small; // not `small`: rpcndr.h defines that as char
+    const float pad = compact ? kPad : 16;
+    // Dusk is monochrome, the accents too: the two series then differ by weight, not by hue.
+    const bool mono = p.icon == Ink::Mono;
+    const D2D1_COLOR_F down = mono ? Alpha(p.text, 0.95f) : p.blue;
+    const D2D1_COLOR_F up = mono ? Alpha(p.text, 0.5f) : p.orange;
+    c.Text(Tr(L"Network"), D2D1::RectF(pad + 1, pad - 2, fw - pad - 40, pad + 16), compact ? 12.5f : 13.5f, p.sub, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    if (!n || !n->Linked()) {
+        c.Glyph(L"\uE774", D2D1::RectF(0, fh / 2 - 48, fw, fh / 2 - 14), 24, p.sub);
+        c.Text(Tr(L"No network available"), D2D1::RectF(pad, fh / 2 - 6, fw - pad, fh / 2 + 14), 12.5f, p.sub, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
+        return;
+    }
+    if (!compact) {
+        const std::wstring speed = LinkText(n->LinkMbps());
+        c.Text(speed.empty() ? n->Name() : n->Name() + L" · " + speed, D2D1::RectF(fw / 2 - 60, pad - 1, fw - pad - 1, pad + 16), 11, p.sub,
+               DWRITE_FONT_WEIGHT_NORMAL, 2);
+    }
+    const std::vector<NetworkRate>& history = n->History();
+    const float top = GraphTop(history);
+    if (compact) {
+        PaintRateLine(c, p, fw, pad, 32, 60, n->DownBps(), false, 6.5f, 20, 10.5f, down);
+        PaintRateLine(c, p, fw, pad, 62, 84, n->UpBps(), true, 5, 14.5f, 9.5f, up);
+        c.Line(pad, 126, fw - pad, 126, p.track);
+        GraphLine(c, history, false, pad, 90, fw - pad, 126, top, down);
+        GraphLine(c, history, true, pad, 90, fw - pad, 126, top, up);
+        c.Text(n->Name(), D2D1::RectF(pad + 1, fh - pad - 14, fw - pad, fh - pad + 1), 10, p.sub);
+        return;
+    }
+    PaintRateLine(c, p, fw, pad, 34, 72, n->DownBps(), false, 8, 32, 12.5f, down);
+    PaintRateLine(c, p, fw, pad, 74, 96, n->UpBps(), true, 6, 18, 11, up);
+    c.Line(pad, 136, fw - pad, 136, p.track);
+    GraphLine(c, history, false, pad, 102, fw - pad, 136, top, down);
+    GraphLine(c, history, true, pad, 102, fw - pad, 136, top, up);
+    c.Text(TrFormat(L"Received %s · sent %s", BytesText(n->DownBytes()).c_str(), BytesText(n->UpBytes()).c_str()), D2D1::RectF(pad, 140, fw - pad, 154), 10,
+           p.sub);
+}
+
+// A note: its title, then the text; while editing, the caret and the selection, and the text
+// scrolled up when the caret goes below the card. A pointer's press or drag (n.place) becomes the
+// caret here, where the text's layout is.
+void PaintNotes(Canvas& c, WidgetContent& n, const Pal& p, float fw, float fh, std::vector<WidgetHit>& hits)
 {
     c.Text(Tr(L"Notes"), D2D1::RectF(kPad + 2, kPad - 2, fw - kPad, kPad + 18), 13.5f, p.orange, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     const D2D1_RECT_F box = D2D1::RectF(kPad + 2, kPad + 24, fw - kPad - 2, fh - kPad);
@@ -413,7 +670,21 @@ void PaintNotes(Canvas& c, const WidgetContent& n, const Pal& p, float fw, float
     }
     D2D1_RECT_F caret = c.Caret(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, n.caret);
     float scroll = std::max(0.f, caret.bottom - box.bottom);
+    if (n.place) {
+        const size_t at = c.TextPosition(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, D2D1::Point2F(n.place->x, n.place->y + scroll));
+        if (!n.placeExtends)
+            n.anchor = at;
+        else if (n.anchor == kNoSelection)
+            n.anchor = n.caret;
+        n.caret = at;
+        n.place.reset();
+        caret = c.Caret(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, n.caret);
+        scroll = std::max(0.f, caret.bottom - box.bottom);
+    }
     c.Clip(box);
+    if (n.anchor != kNoSelection && n.anchor != n.caret)
+        for (D2D1_RECT_F r : c.TextRange(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, std::min(n.anchor, n.caret), std::max(n.anchor, n.caret)))
+            c.Fill(D2D1::RectF(r.left, r.top - scroll, r.right, r.bottom - scroll), 2.f, WidgetAlpha(p.orange, 0.28f));
     c.Text(n.text, D2D1::RectF(box.left, box.top - scroll, box.right, box.bottom + scroll + 64.f), size, p.text, DWRITE_FONT_WEIGHT_NORMAL, 0, true);
     caret.top -= scroll;
     caret.bottom -= scroll;
@@ -550,7 +821,7 @@ bool WidgetSupports(WidgetKind kind, WidgetSize size)
     }
 }
 
-void PaintWidget(Canvas& c, WidgetKind kind, WidgetSize size, WidgetMaterial material, const WidgetContent& content, const WidgetWorld& world,
+void PaintWidget(Canvas& c, WidgetKind kind, WidgetSize size, WidgetMaterial material, WidgetContent& content, const WidgetWorld& world,
                  std::vector<WidgetHit>& hits)
 {
     const float fw = WidgetWidth(size), fh = WidgetHeight(size);

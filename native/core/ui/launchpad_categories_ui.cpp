@@ -564,10 +564,58 @@ void Launchpad::StartPicking()
     surface_.Invalidate();
 }
 
+void Launchpad::Pick(RECT work, std::wstring title, const std::vector<std::wstring>& chosen, PickDone done)
+{
+    Open(work, GetForegroundWindow());
+    if (!surface_.Visible()) {
+        done(std::nullopt);
+        return;
+    }
+    pickTitle_ = std::move(title);
+    pickDone_ = std::move(done);
+    pickChosen_.clear();
+    for (const std::wstring& id : chosen)
+        if (std::ranges::any_of(apps_, [&](const CatalogApp& a) { return a.id == id; }) && picked_.insert(id).second)
+            pickChosen_.push_back(id);
+    pickedBefore_ = picked_;
+    pickCategory_ = kExternalPick;
+    surface_.Invalidate();
+    Log(L"launchpad: choosing apps (%s)", pickTitle_.c_str());
+}
+
+void Launchpad::FinishExternalPick(bool commit)
+{
+    std::optional<std::vector<CatalogApp>> picked;
+    if (commit) {
+        picked.emplace();
+        std::vector<std::wstring> order = pickChosen_;
+        order.insert(order.end(), pickOrder_.begin(), pickOrder_.end());
+        std::set<std::wstring> done;
+        for (const std::wstring& id : order)
+            if (picked_.contains(id) && done.insert(id).second)
+                if (const auto app = std::ranges::find(apps_, id, &CatalogApp::id); app != apps_.end())
+                    picked->push_back(*app);
+    }
+    pickCategory_.clear();
+    picked_.clear();
+    pickedBefore_.clear();
+    pickOrder_.clear();
+    pickChosen_.clear();
+    auto report = std::exchange(pickDone_, {});
+    Close(false);
+    Log(L"launchpad: %s", picked ? L"apps chosen" : L"choosing apps cancelled");
+    if (report)
+        report(std::move(picked));
+}
+
 void Launchpad::FinishPicking(bool commit)
 {
     if (!Picking())
         return;
+    if (pickCategory_ == kExternalPick) {
+        FinishExternalPick(commit);
+        return;
+    }
     const std::wstring catId = std::exchange(pickCategory_, std::wstring{});
     if (commit) {
         size_t added = 0, removed = 0;
@@ -649,7 +697,10 @@ void Launchpad::PaintPickHeader(Canvas& c, const Theme& t)
     const float cancelW = button(Tr(L"Cancel"), kBarSidePad, false, kPickCancel, false);
     const float doneW = button(Tr(L"Done"), w_ - kBarSidePad, true, kPickDone, true);
     const auto cat = std::ranges::find(layout_.categories, pickCategory_, &LaunchpadCategory::id);
-    if (openFolder_.empty() && query_.empty() && cat != layout_.categories.end())
+    if (pickCategory_ == kExternalPick && openFolder_.empty() && query_.empty())
+        c.Text(pickTitle_, D2D1::RectF(kBarSidePad + cancelW + 12.f, y, w_ - kBarSidePad - doneW - 12.f, y + kPillH), 13.f, t.text,
+               DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
+    else if (openFolder_.empty() && query_.empty() && cat != layout_.categories.end())
         c.Text(TrFormat(L"Choose apps for %s", CategoryTitle(*cat).c_str()),
                D2D1::RectF(kBarSidePad + cancelW + 12.f, y, w_ - kBarSidePad - doneW - 12.f, y + kPillH), 13.f, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
 }

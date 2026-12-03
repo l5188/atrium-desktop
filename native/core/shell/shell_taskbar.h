@@ -30,6 +30,32 @@ inline HWND ShellTaskbar(DWORD skip = GetCurrentProcessId())
     return other;
 }
 
+// How long the shell (Explorer, the desktop's process) has been running with its taskbar, ms; 0 while
+// there is none yet: at sign-in a logon task starts Atrium before Explorer.
+inline ULONGLONG ShellTaskbarAgeMs()
+{
+    DWORD shell = 0, pid = 0;
+    if (HWND desktop = GetShellWindow())
+        GetWindowThreadProcessId(desktop, &shell);
+    if (HWND tray = shell ? ShellTaskbar() : nullptr)
+        GetWindowThreadProcessId(tray, &pid);
+    if (!shell || pid != shell)
+        return 0;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shell);
+    if (!process)
+        return ~0ULL; // cannot tell: long up
+    FILETIME created{}, exited{}, kernel{}, user{}, now{};
+    ULONGLONG age = ~0ULL;
+    if (GetProcessTimes(process, &created, &exited, &kernel, &user)) {
+        GetSystemTimeAsFileTime(&now);
+        const ULONGLONG from = (ULONGLONG(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+        const ULONGLONG to = (ULONGLONG(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+        age = to > from ? (to - from) / 10000 : 1;
+    }
+    CloseHandle(process);
+    return age ? age : 1;
+}
+
 // Set while Atrium itself asks the shell where a tray icon is (the tray reader):
 // the tray host passes such questions to Explorer instead of answering them.
 inline std::atomic_int g_shellQuestions{0};

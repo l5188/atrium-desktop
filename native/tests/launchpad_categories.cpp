@@ -1,23 +1,14 @@
 #include "shell/launchpad_categories.h"
 #include "shell/launchpad_order.h"
 
-#include <iostream>
+#include <gtest/gtest.h>
+
 #include <string>
 #include <vector>
 
 using namespace atrium;
 
 namespace {
-
-int g_failures = 0;
-
-void Check(bool condition, const char* message)
-{
-    if (!condition) {
-        std::cerr << "FAIL: " << message << '\n';
-        ++g_failures;
-    }
-}
 
 CatalogApp MakeExeApp(std::wstring name, std::wstring target, std::wstring args = {}, std::wstring aumid = {})
 {
@@ -41,23 +32,23 @@ CatalogApp MakeStoreApp(std::wstring name, std::wstring aumid, bool ms = false, 
     return app;
 }
 
-void TestPresetsMetadata()
+TEST(LaunchpadCategoriesTest, PresetsMetadata)
 {
     const auto defs = DefaultLaunchpadCategories();
-    Check(defs.size() == 6, "DefaultLaunchpadCategories returns 6 built-in categories");
+    ASSERT_EQ(defs.size(), 6u) << "DefaultLaunchpadCategories returns 6 built-in categories";
     const wchar_t* expectedPresets[] = {L"office", L"dev", L"web", L"social", L"media", L"system"};
     const wchar_t* expectedIds[] = {L"preset:office", L"preset:dev", L"preset:web", L"preset:social", L"preset:media", L"preset:system"};
     const wchar_t* expectedKeys[] = {L"Productivity", L"Development", L"Internet", L"Communication", L"Media & Games", L"Utilities"};
     for (size_t i = 0; i < 6; ++i) {
-        Check(defs[i].id == expectedIds[i], "preset category id matches canonical order");
-        Check(defs[i].preset == expectedPresets[i], "preset category key matches canonical order");
-        Check(defs[i].name.empty(), "preset category name defaults to empty");
-        Check(std::wstring_view(PresetCategoryTitleKey(defs[i].preset)) == expectedKeys[i], "PresetCategoryTitleKey matches expected key");
+        EXPECT_EQ(defs[i].id, expectedIds[i]) << "preset category id matches canonical order";
+        EXPECT_EQ(defs[i].preset, expectedPresets[i]) << "preset category key matches canonical order";
+        EXPECT_TRUE(defs[i].name.empty()) << "preset category name defaults to empty";
+        EXPECT_EQ(std::wstring_view(PresetCategoryTitleKey(defs[i].preset)), expectedKeys[i]) << "PresetCategoryTitleKey matches expected key";
     }
-    Check(std::wstring_view(PresetCategoryTitleKey(L"unknown")).empty(), "unknown preset title key is empty");
+    EXPECT_TRUE(std::wstring_view(PresetCategoryTitleKey(L"unknown")).empty()) << "unknown preset title key is empty";
 }
 
-void TestClassifierCuratedApps()
+TEST(LaunchpadCategoriesTest, ClassifierCuratedApps)
 {
     struct Case {
         CatalogApp app;
@@ -162,77 +153,74 @@ void TestClassifierCuratedApps()
 
     for (const auto& c : cases) {
         const std::wstring actual = ClassifyLaunchpadPreset(c.app, c.startFolder);
-        if (actual != c.expected) {
-            std::cerr << "FAIL [" << c.label << "]\n";
-            ++g_failures;
-        }
+        EXPECT_EQ(actual, c.expected) << c.label;
     }
-    Check(std::size(cases) >= 40, "classifier test covers 40+ apps across all 6 categories");
+    EXPECT_GE(std::size(cases), 40u) << "classifier test covers 40+ apps across all 6 categories";
 }
 
-void TestFalsePositivesAndUnknown()
+TEST(LaunchpadCategoriesTest, FalsePositivesAndUnknown)
 {
     const CatalogApp unknown = MakeExeApp(L"Acme Widget", L"C:\\Program Files\\Acme\\widget.exe");
-    Check(ClassifyLaunchpadPreset(unknown).empty(), "unknown app returns empty preset");
+    EXPECT_TRUE(ClassifyLaunchpadPreset(unknown).empty()) << "unknown app returns empty preset";
 
     const CatalogApp barcode = MakeExeApp(L"Barcode Scanner", L"C:\\Program Files\\Scanner\\barcode.exe");
-    Check(ClassifyLaunchpadPreset(barcode).empty(), "barcode does not falsely match 'code'");
+    EXPECT_TRUE(ClassifyLaunchpadPreset(barcode).empty()) << "barcode does not falsely match 'code'";
 
     const CatalogApp hotspot = MakeExeApp(L"Hotspot Shield", L"C:\\Program Files\\Hotspot\\hotspot.exe");
-    Check(ClassifyLaunchpadPreset(hotspot).empty(), "hotspot does not falsely match 'pot'");
+    EXPECT_TRUE(ClassifyLaunchpadPreset(hotspot).empty()) << "hotspot does not falsely match 'pot'";
 
     const CatalogApp thumbnail = MakeExeApp(L"Thumbnail Generator", L"C:\\Program Files\\Thumb\\thumb.exe");
-    Check(ClassifyLaunchpadPreset(thumbnail).empty(), "thumbnail does not falsely match 'mail'");
+    EXPECT_TRUE(ClassifyLaunchpadPreset(thumbnail).empty()) << "thumbnail does not falsely match 'mail'";
 
     const CatalogApp archive = MakeExeApp(L"Archive Inspector", L"C:\\Program Files\\Inspector\\inspector.exe");
-    Check(ClassifyLaunchpadPreset(archive).empty(), "archive does not falsely match 'arc'");
+    EXPECT_TRUE(ClassifyLaunchpadPreset(archive).empty()) << "archive does not falsely match 'arc'";
 
     const CatalogApp userGame = MakeExeApp(L"Acme Tool", L"C:\\Users\\Game\\AppData\\Local\\Programs\\Acme\\acme.exe");
-    Check(ClassifyLaunchpadPreset(userGame).empty(), "username 'Game' in path does not trigger media");
+    EXPECT_TRUE(ClassifyLaunchpadPreset(userGame).empty()) << "username 'Game' in path does not trigger media";
 
     const CatalogApp wetypeIme = MakeExeApp(L"微信输入法", L"C:\\Program Files\\WeType\\wetype.exe");
-    Check(ClassifyLaunchpadPreset(wetypeIme) == L"system", "WeType IME classifies as system, not social");
+    EXPECT_EQ(ClassifyLaunchpadPreset(wetypeIme), L"system") << "WeType IME classifies as system, not social";
 
     const CatalogApp weread = MakeExeApp(L"微信读书", L"C:\\Program Files\\WeRead\\weread.exe");
-    Check(ClassifyLaunchpadPreset(weread) == L"office", "WeRead classifies as office, not social");
+    EXPECT_EQ(ClassifyLaunchpadPreset(weread), L"office") << "WeRead classifies as office, not social";
 
     const CatalogApp arcPwa = MakeExeApp(L"Linear", L"Arc\\arc.exe", L"--app=https://github.com/atrium", L"");
-    Check(ClassifyLaunchpadPreset(arcPwa) == L"dev", "Arc PWA classifies GitHub to dev");
+    EXPECT_EQ(ClassifyLaunchpadPreset(arcPwa), L"dev") << "Arc PWA classifies GitHub to dev";
 }
 
-void TestMultiCategoryMembership()
+TEST(LaunchpadCategoriesTest, MultiCategoryMembership)
 {
     const CatalogApp vscode = MakeExeApp(L"Visual Studio Code", L"C:\\Users\\u\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe");
     LaunchpadCategory devCat{L"preset:dev", L"dev", L"", {}, {}, {}, {}};
     LaunchpadCategory officeCat{L"preset:office", L"office", L"", {}, {}, {vscode.id}, {}};
     LaunchpadCategory customCat{L"cat:1", L"", L"Favorites", {}, {}, {vscode.id}, {}};
 
-    Check(AppInLaunchpadCategory(vscode, L"", devCat), "vscode auto-classified in dev");
-    Check(AppInLaunchpadCategory(vscode, L"", officeCat), "vscode also in office when pinned");
-    Check(AppInLaunchpadCategory(vscode, L"", customCat), "vscode in custom category when pinned");
+    EXPECT_TRUE(AppInLaunchpadCategory(vscode, L"", devCat)) << "vscode auto-classified in dev";
+    EXPECT_TRUE(AppInLaunchpadCategory(vscode, L"", officeCat)) << "vscode also in office when pinned";
+    EXPECT_TRUE(AppInLaunchpadCategory(vscode, L"", customCat)) << "vscode in custom category when pinned";
 
     devCat.excluded.push_back(vscode.id);
-    Check(!AppInLaunchpadCategory(vscode, L"", devCat), "excluded removes vscode from preset:dev");
+    EXPECT_FALSE(AppInLaunchpadCategory(vscode, L"", devCat)) << "excluded removes vscode from preset:dev";
 
     devCat.pinned.push_back(vscode.id);
-    Check(AppInLaunchpadCategory(vscode, L"", devCat), "pinned wins over excluded");
+    EXPECT_TRUE(AppInLaunchpadCategory(vscode, L"", devCat)) << "pinned wins over excluded";
 
     const CatalogApp other = MakeExeApp(L"Other", L"C:\\Other\\other.exe");
-    Check(!AppInLaunchpadCategory(other, L"", customCat), "custom category rejects unpinned apps");
+    EXPECT_FALSE(AppInLaunchpadCategory(other, L"", customCat)) << "custom category rejects unpinned apps";
 }
 
-void TestCategoriesLayoutPersistenceAndClamp()
+TEST(LaunchpadCategoriesTest, CategoriesLayoutPersistenceAndClamp)
 {
     LaunchpadLayout legacy;
-    Check(ParseLaunchpadLayoutJson(LR"({"order":["A","B","#system"]})", legacy), "parses legacy layout");
-    Check(!legacy.categoriesInitialized && legacy.categories.empty(), "legacy JSON leaves categoriesInitialized=false");
-    Check(SerializeLaunchpadLayoutJson(legacy).find(L"categories") == std::wstring::npos, "legacy layout serialization omits categories key");
+    EXPECT_TRUE(ParseLaunchpadLayoutJson(LR"({"order":["A","B","#system"]})", legacy)) << "parses legacy layout";
+    EXPECT_TRUE(!legacy.categoriesInitialized && legacy.categories.empty()) << "legacy JSON leaves categoriesInitialized=false";
+    EXPECT_EQ(SerializeLaunchpadLayoutJson(legacy).find(L"categories"), std::wstring::npos) << "legacy layout serialization omits categories key";
 
     LaunchpadLayout emptyCats;
-    Check(ParseLaunchpadLayoutJson(LR"({"order":[],"categories":[]})", emptyCats), "parses empty categories array");
-    Check(emptyCats.categoriesInitialized && emptyCats.categories.empty(), "empty categories key sets categoriesInitialized=true");
-    Check(SerializeLaunchpadLayoutJson(emptyCats).find(L"\"categories\":[]") != std::wstring::npos,
-          "initialized empty categories still serializes categories array");
+    EXPECT_TRUE(ParseLaunchpadLayoutJson(LR"({"order":[],"categories":[]})", emptyCats)) << "parses empty categories array";
+    EXPECT_TRUE(emptyCats.categoriesInitialized && emptyCats.categories.empty()) << "empty categories key sets categoriesInitialized=true";
+    EXPECT_NE(SerializeLaunchpadLayoutJson(emptyCats).find(L"\"categories\":[]"), std::wstring::npos)
+        << "initialized empty categories still serializes categories array";
 
     LaunchpadLayout l;
     l.categoriesInitialized = true;
@@ -252,52 +240,36 @@ void TestCategoriesLayoutPersistenceAndClamp()
     };
     l.Clamp();
 
-    Check(l.categories.size() == 2, "Clamp drops empty/duplicate category IDs");
+    ASSERT_EQ(l.categories.size(), 2u) << "Clamp drops empty/duplicate category IDs";
     const auto& c0 = l.categories[0];
-    Check(c0.id == L"preset:office", "first category kept");
-    Check(c0.order == std::vector<std::wstring>{L"folder:2", L"AppA"}, "category order sanitized");
-    Check(c0.folders.size() == 1 && c0.folders[0].id == L"folder:2", "root folder:1 collision dropped in category");
-    Check(c0.folders[0].apps == (std::vector<std::wstring>{L"SharedApp", L"AppB"}), "category folder apps sanitized");
-    Check(c0.pinned == std::vector<std::wstring>{L"AppP"}, "category pinned sanitized");
-    Check(c0.excluded == std::vector<std::wstring>{L"AppE"}, "pinned wins over excluded and excluded sanitized");
+    EXPECT_EQ(c0.id, L"preset:office") << "first category kept";
+    EXPECT_EQ(c0.order, (std::vector<std::wstring>{L"folder:2", L"AppA"})) << "category order sanitized";
+    ASSERT_TRUE(c0.folders.size() == 1 && c0.folders[0].id == L"folder:2") << "root folder:1 collision dropped in category";
+    EXPECT_EQ(c0.folders[0].apps, (std::vector<std::wstring>{L"SharedApp", L"AppB"})) << "category folder apps sanitized";
+    EXPECT_EQ(c0.pinned, (std::vector<std::wstring>{L"AppP"})) << "category pinned sanitized";
+    EXPECT_EQ(c0.excluded, (std::vector<std::wstring>{L"AppE"})) << "pinned wins over excluded and excluded sanitized";
 
     const auto& c1 = l.categories[1];
-    Check(c1.folders.size() == 1 && c1.folders[0].apps == std::vector<std::wstring>{L"SharedApp", L"AppD"},
-          "same app allowed in folders across different categories");
-    Check(l.NewCategoryId() == L"cat:4", "NewCategoryId increments past cat:3");
-    Check(l.NewFolderId() == L"folder:6", "NewFolderId scans root and all category folders");
+    ASSERT_EQ(c1.folders.size(), 1u) << "same app allowed in folders across different categories";
+    EXPECT_EQ(c1.folders[0].apps, (std::vector<std::wstring>{L"SharedApp", L"AppD"})) << "same app allowed in folders across different categories";
+    EXPECT_EQ(l.NewCategoryId(), L"cat:4") << "NewCategoryId increments past cat:3";
+    EXPECT_EQ(l.NewFolderId(), L"folder:6") << "NewFolderId scans root and all category folders";
 
     // Cap count at 32
     LaunchpadLayout capped;
     for (int i = 1; i <= 40; ++i)
         capped.categories.push_back({L"cat:" + std::to_wstring(i), L"", L"C", {}, {}, {}, {}});
     capped.Clamp();
-    Check(capped.categories.size() == 32, "Clamp caps categories at 32");
+    EXPECT_EQ(capped.categories.size(), 32u) << "Clamp caps categories at 32";
 
     // Round trip
     const std::wstring json = SerializeLaunchpadLayoutJson(l);
     LaunchpadLayout parsed;
-    Check(ParseLaunchpadLayoutJson(json, parsed), "round-trip JSON parses cleanly");
-    Check(parsed.categoriesInitialized && parsed.categories.size() == 2, "round-trip preserves categoriesInitialized and categories");
-    Check(parsed.categories[0].folders.size() == 1 && parsed.categories[0].folders[0].name == L"OfficeF", "round-trip preserves per-category folders");
-    Check(parsed.categories[0].pinned == c0.pinned && parsed.categories[0].excluded == c0.excluded, "round-trip preserves pinned and excluded");
-    Check(parsed.categories[1].id == L"cat:3" && parsed.categories[1].name == L"Custom", "round-trip preserves custom category metadata");
+    EXPECT_TRUE(ParseLaunchpadLayoutJson(json, parsed)) << "round-trip JSON parses cleanly";
+    ASSERT_TRUE(parsed.categoriesInitialized && parsed.categories.size() == 2) << "round-trip preserves categoriesInitialized and categories";
+    ASSERT_TRUE(parsed.categories[0].folders.size() == 1 && parsed.categories[0].folders[0].name == L"OfficeF") << "round-trip preserves per-category folders";
+    EXPECT_TRUE(parsed.categories[0].pinned == c0.pinned && parsed.categories[0].excluded == c0.excluded) << "round-trip preserves pinned and excluded";
+    EXPECT_TRUE(parsed.categories[1].id == L"cat:3" && parsed.categories[1].name == L"Custom") << "round-trip preserves custom category metadata";
 }
 
 } // namespace
-
-int main()
-{
-    TestPresetsMetadata();
-    TestClassifierCuratedApps();
-    TestFalsePositivesAndUnknown();
-    TestMultiCategoryMembership();
-    TestCategoriesLayoutPersistenceAndClamp();
-
-    if (g_failures != 0) {
-        std::cerr << g_failures << " check(s) failed\n";
-        return 1;
-    }
-    std::cout << "PASS: launchpad_categories_tests\n";
-    return 0;
-}

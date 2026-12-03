@@ -102,11 +102,12 @@ TaskbarAudioResult ChangeTaskbarAudio(std::span<const AppProcessIdentity> target
         if (toggleMute) {
             failed |= FAILED(session.control->SetMute(mute, nullptr));
         } else if (delta) {
+            // As Windows' mixer: reaching zero mutes, turning up unmutes; turning down leaves a mute alone.
             const float level = std::clamp(session.volume + static_cast<float>(delta) / 100.f, 0.f, 1.f);
-            if (SUCCEEDED(session.control->SetMasterVolume(level, nullptr)))
-                failed |= FAILED(session.control->SetMute(level == 0, nullptr));
-            else
+            if (FAILED(session.control->SetMasterVolume(level, nullptr)))
                 failed = true;
+            else if (level == 0 || (delta > 0 && session.muted))
+                failed |= FAILED(session.control->SetMute(level == 0, nullptr));
         }
         // Read back instead of presenting a requested value as a successful write.
         failed |= FAILED(session.control->GetMasterVolume(&session.volume));

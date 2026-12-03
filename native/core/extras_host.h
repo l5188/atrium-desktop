@@ -47,6 +47,8 @@ public:
 
     std::function<void()> onPanelsChanged;                   // a popup opened (the notification cards step aside)
     std::function<void(const wchar_t* page)> onOpenSettings; // the empty stack's button
+    // Launchpad chooses apps for another list (Launchpad::Pick), on the display under the pointer.
+    void PickApps(std::wstring title, const std::vector<std::wstring>& chosen, Launchpad::PickDone done);
     void SetAppMenu(decltype(Launchpad::onAppMenu) menu, GlassMenu* popup = nullptr)
     {
         launchpad_.onAppMenu = std::move(menu);

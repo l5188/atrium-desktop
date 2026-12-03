@@ -12,9 +12,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <deque>
+#include <memory>
 #include <ranges>
 #include <string>
 #include <unordered_set>
@@ -45,6 +48,16 @@ inline DWORD CurrentProcessSessionId()
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
     return session;
+}
+
+inline uint64_t ParseInstanceGenerationText(const std::wstring& text)
+{
+    if (text.empty() || !std::ranges::all_of(text, [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; }))
+        return 0;
+    wchar_t* end = nullptr;
+    errno = 0;
+    const unsigned long long val = std::wcstoull(text.c_str(), &end, 10);
+    return (errno == 0 && end != text.c_str() && *end == L'\0') ? static_cast<uint64_t>(val) : 0;
 }
 
 inline std::wstring GenerateAgentSpawnNonce()
@@ -285,6 +298,59 @@ private:
     std::unordered_set<uint64_t> seen_;
 };
 
+class RateLimitedLogGate {
+public:
+    explicit RateLimitedLogGate(ULONGLONG intervalMs = 5000) : intervalMs_(intervalMs) {}
+    bool Allow(ULONGLONG nowMs, uint64_t& suppressedOut)
+    {
+        suppressedOut = 0;
+        if (hasLogged_ && nowMs - lastLogMs_ < intervalMs_) {
+            ++suppressed_;
+            return false;
+        }
+        suppressedOut = suppressed_;
+        suppressed_ = 0;
+        lastLogMs_ = nowMs;
+        hasLogged_ = true;
+        return true;
+    }
+    void Reset() { hasLogged_ = false, lastLogMs_ = 0, suppressed_ = 0; }
+
+private:
+    ULONGLONG intervalMs_ = 5000;
+    ULONGLONG lastLogMs_ = 0;
+    uint64_t suppressed_ = 0;
+    bool hasLogged_ = false;
+};
+
+inline HostIcon ConvertDtoToHostIcon(const AgentTrayIconDto& dto, const std::shared_ptr<const IconImage>& cachedImage)
+{
+    HostIcon icon;
+    icon.key = dto.key, icon.hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(dto.hwnd)), icon.uid = dto.uid;
+    icon.callback = dto.callback, icon.version = dto.version, icon.showTip = dto.showTip, icon.tip = dto.tip;
+    icon.exe = dto.exe, icon.packageFamily = dto.packageFamily, icon.pid = dto.pid, icon.imageVersion = dto.imageVersion;
+    icon.hidden = dto.hidden, icon.added = dto.added, icon.imageIsFallback = dto.imageIsFallback;
+    if (dto.width > 0 && dto.height > 0 && !dto.pixels.empty())
+        icon.image = std::make_shared<const IconImage>(dto.width, dto.height, dto.pixels);
+    else if (dto.imageVersion != 0)
+        icon.image = cachedImage;
+    return icon;
+}
+
+inline FILETIME ComputeSpawnFloor()
+{
+    FILETIME spawnFloor{};
+    GetSystemTimeAsFileTime(&spawnFloor);
+    ULARGE_INTEGER floorTicks{};
+    floorTicks.LowPart = spawnFloor.dwLowDateTime;
+    floorTicks.HighPart = spawnFloor.dwHighDateTime;
+    constexpr ULONGLONG kSpawnFloorSlack100Ns = 1'000'000ULL;
+    floorTicks.QuadPart = (floorTicks.QuadPart > kSpawnFloorSlack100Ns) ? (floorTicks.QuadPart - kSpawnFloorSlack100Ns) : 0;
+    spawnFloor.dwLowDateTime = floorTicks.LowPart;
+    spawnFloor.dwHighDateTime = floorTicks.HighPart;
+    return spawnFloor;
+}
+
 class TraySnapshotAckState {
 public:
     void Reset()
@@ -411,7 +477,7 @@ inline void StripLastAgentSnapshotBitmap(AgentTraySnapshot& snapshot, bool& defe
 
 inline AgentEventMessage BuildAgentTraySnapshotEvent(const std::vector<HostIcon>& icons, bool yielded, TrayHostYieldReason yieldReason, ULONGLONG nowMs,
                                                      uint64_t evtSession, size_t rawPixelBudget, TraySnapshotAckState& ackState, bool& deferredBitmapOut,
-                                                     size_t maxMessageBytes = kMaxAgentMessageBytes)
+                                                     size_t maxMessageBytes = kMaxAgentMessageBytes, std::string* serializedOut = nullptr)
 {
     AgentEventMessage msg;
     msg.type = AgentEventType::TraySnapshot, msg.snapshot.yielded = yielded, msg.snapshot.yieldReason = yieldReason;
@@ -424,7 +490,8 @@ inline AgentEventMessage BuildAgentTraySnapshotEvent(const std::vector<HostIcon>
         if (!src.key.empty() && src.key.size() <= kMaxAgentPathLength)
             msg.snapshot.icons.push_back(BuildAgentTrayIconDto(src, nowMs, evtSession, rawPixelBudget, pixelBudgetUsed, ackState, deferredBitmapOut));
     }
-    for (std::string payload = SerializeAgentEvent(msg); payload.size() > maxMessageBytes; payload = SerializeAgentEvent(msg)) {
+    std::string payload = SerializeAgentEvent(msg);
+    for (; payload.size() > maxMessageBytes; payload = SerializeAgentEvent(msg)) {
         size_t pixCount = CountAgentSnapshotBitmaps(msg.snapshot);
         if (pixCount > 1 && ShedAgentSnapshotBitmaps(msg.snapshot, payload.size() - maxMessageBytes, pixCount, deferredBitmapOut) > 0)
             continue;
@@ -437,6 +504,8 @@ inline AgentEventMessage BuildAgentTraySnapshotEvent(const std::vector<HostIcon>
         else
             break;
     }
+    if (serializedOut)
+        *serializedOut = std::move(payload);
     return msg;
 }
 
@@ -454,15 +523,17 @@ inline bool VerifyLaunchedProcessMatchesPeer(HANDLE launchedProc, const AgentPee
            CompareFileTime(&peer.creationTime, &creation) == 0;
 }
 bool ConnectNamedPipeOverlapped(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent);
-bool ReadPipeMessageTimed(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent, DWORD timeoutMs, std::string& messageOut, bool& disconnectedOut);
-inline bool ReadPipeMessageOverlapped(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent, std::string& messageOut, bool& disconnectedOut)
+bool ReadPipeMessageTimed(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent, DWORD timeoutMs, std::string& messageOut, bool& disconnectedOut,
+                          DWORD* lastErrorOut = nullptr);
+inline bool ReadPipeMessageOverlapped(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent, std::string& messageOut, bool& disconnectedOut,
+                                      DWORD* lastErrorOut = nullptr)
 {
-    return ReadPipeMessageTimed(pipe, ov, quitEvent, INFINITE, messageOut, disconnectedOut);
+    return ReadPipeMessageTimed(pipe, ov, quitEvent, INFINITE, messageOut, disconnectedOut, lastErrorOut);
 }
-bool WritePipeMessageOverlapped(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent, const std::string& message);
+bool WritePipeMessageOverlapped(HANDLE pipe, OVERLAPPED& ov, HANDLE quitEvent, const std::string& message, DWORD* lastErrorOut = nullptr);
 HANDLE ConnectSameUserPipeClient(const std::wstring& pipeName, DWORD timeoutMs, HANDLE quitEvent = nullptr);
 bool SendPipeRequestOverlapped(HANDLE pipe, const std::string& request, std::string& replyOut, DWORD timeoutMs, HANDLE quitEvent = nullptr,
-                               bool* writeCompletedOut = nullptr);
+                               bool* writeCompletedOut = nullptr, DWORD* lastErrorOut = nullptr);
 bool SendNamedPipeOneShot(const std::wstring& pipeName, const std::string& request, std::string& replyOut, DWORD timeoutMs, HANDLE quitEvent = nullptr);
 
 } // namespace atrium
