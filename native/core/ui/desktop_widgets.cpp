@@ -5,7 +5,10 @@
 #include "clock.h"
 #include "log.h"
 #include "motion.h"
+#include "shell/keyboard_hook.h"
 #include "../posted.h"
+
+#include <windowsx.h>
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +31,54 @@ HWND CreateLayerHelper(HINSTANCE instance, DWORD exStyle, const wchar_t* title)
     wc.lpszClassName = kClass;
     RegisterClassExW(&wc);
     return CreateWindowExW(exStyle, kClass, title, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+}
+
+// A desktop icon manager draws its own full-screen layer above Progman and
+// takes the click before the shell's list view (Coodesker's _cls_desk_). It
+// paints its icons itself, so there is no hit test to ask; the layer counts
+// as the desktop and the double-click's foreground decides later.
+bool IsIconManagerDesktop(HWND w)
+{
+    wchar_t cls[64]{};
+    if (!GetClassNameW(w, cls, int(std::size(cls))) || wcscmp(cls, L"_cls_desk_") != 0)
+        return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (!pid)
+        return false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process)
+        return false;
+    wchar_t path[MAX_PATH]{};
+    DWORD size = DWORD(std::size(path));
+    const bool named = QueryFullProcessImageNameW(process, 0, path, &size) != FALSE;
+    CloseHandle(process);
+    if (!named)
+        return false;
+    const wchar_t* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    return _wcsnicmp(name, L"coodesker", 9) == 0;
+}
+
+// The wallpaper or the desktop's icon layer: Progman/WorkerW, the shell's
+// icon list view (an icon or empty space, decided by the foreground later),
+// or a desktop icon manager's own layer.
+bool IsDesktopSurface(HWND w)
+{
+    if (!w)
+        return false;
+    wchar_t cls[64]{};
+    if (!GetClassNameW(w, cls, int(std::size(cls))))
+        return false;
+    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"SysListView32") == 0 ||
+        wcscmp(cls, L"SHELLDLL_DefView") == 0)
+        return true;
+    return IsIconManagerDesktop(w);
+}
+
+bool AtDesktopSurface(POINT pt)
+{
+    return IsDesktopSurface(WindowFromPoint(pt));
 }
 
 } // namespace
@@ -69,6 +120,36 @@ void DesktopWidgets::SetMaterial(WidgetMaterial material)
             w->surface->SetGlassless(material_ == WidgetMaterial::Color);
             w->surface->Invalidate();
         }
+}
+
+void DesktopWidgets::SetDoubleClickHide(bool on)
+{
+    if (on == doubleClickHide_)
+        return;
+    doubleClickHide_ = on;
+    UpdateMouseWatcher();
+    if (autoHideWatch_) {
+        autoHideWatch_ = false;
+        KillTimer(host_, kDesktopClickTimer);
+    }
+    lastDesktopClickMs_ = 0;
+    if (!doubleClickHide_ && desktopHidden_) {
+        desktopHidden_ = false; // no gesture left to bring them back
+        for (auto& w : widgets_)
+            if (w->surface)
+                Place(*w, false);
+        Restack();
+        Log(L"widgets: desktop double-click off -> shown");
+    }
+}
+
+void DesktopWidgets::UpdateMouseWatcher()
+{
+    const bool want = enabled_ && doubleClickHide_;
+    if (want && mouseWatcherToken_ <= 0)
+        mouseWatcherToken_ = KeyboardHook::Instance().AddMouseDownWatcher(host_, WM_WIDGET_DESKTOP_CLICK);
+    else if (!want && mouseWatcherToken_ > 0)
+        KeyboardHook::Instance().RemoveMouseDownWatcher(std::exchange(mouseWatcherToken_, 0));
 }
 
 void DesktopWidgets::ReloadLanguage()
@@ -121,6 +202,7 @@ void DesktopWidgets::SetEnabled(bool on)
         // after it did (WinUI), must also send raised widgets back down.
         showHook_ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, nullptr, OnWinEvent, 0, 0, flags);
         uncloakHook_ = SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr, OnWinEvent, 0, 0, flags);
+        UpdateMouseWatcher();
         Restack();
         Log(L"widgets: on (%zu)", widgets_.size());
     } else {
@@ -133,6 +215,13 @@ void DesktopWidgets::SetEnabled(bool on)
         wasShowDesktop_ = false;
         restackPosted_ = false;
         restackFollowupStage_ = 0;
+        UpdateMouseWatcher();
+        if (autoHideWatch_) {
+            autoHideWatch_ = false;
+            KillTimer(host_, kDesktopClickTimer);
+        }
+        desktopHidden_ = false;
+        lastDesktopClickMs_ = 0;
         weather_->SetActive(false);
         bluetooth_->SetActive(false);
         network_->SetActive(false);
@@ -151,6 +240,7 @@ void DesktopWidgets::SetMonitor(HMONITOR monitor, bool refresh)
         return;
     monitor_ = monitor;
     if (enabled_) {
+        ApplyWantedCells();
         for (auto& w : widgets_)
             Place(*w, false);
         Restack();
@@ -187,6 +277,19 @@ void DesktopWidgets::SetOnRight(bool onRight)
     if (enabled_)
         for (auto& w : widgets_)
             Place(*w, true);
+}
+
+void DesktopWidgets::SetHideTaskbar(bool on)
+{
+    if (on == hideTaskbar_)
+        return;
+    hideTaskbar_ = on;
+    if (!enabled_)
+        return;
+    ApplyWantedCells();
+    for (auto& w : widgets_)
+        Place(*w, true);
+    Restack();
 }
 
 void DesktopWidgets::SetStageSide(int side)
@@ -254,6 +357,8 @@ void DesktopWidgets::Place(Widget& w, bool glide)
         return;
     RECT to = CellRect(w.col, w.row, w.size);
     if (!w.surface->Visible()) {
+        if (desktopHidden_ && enabled_)
+            return; // the desktop's double-click keeps them away until the next one
         w.surface->Show(to, false, POINT{(to.left + to.right) / 2, (to.top + to.bottom) / 2}, true);
         Restack();
         return;
@@ -326,6 +431,8 @@ void DesktopWidgets::RemoveNow(Widget& w)
     widgets_.erase(it);
     if (gone->surface)
         gone->surface->Hide(false);
+    if (widgets_.empty())
+        desktopHidden_ = false; // nothing left to reveal with the next double-click
     Save();
     Log(L"widgets: removed %s", NameOf(gone->kind));
 }
@@ -340,6 +447,7 @@ void DesktopWidgets::Resize(Widget& w, WidgetSize size)
     w.size = size;
     w.col = c;
     w.row = r;
+    w.wantCol = w.wantRow = -1;
     Place(w, true);
     w.surface->Invalidate();
     if (w.kind == WidgetKind::Photos)
@@ -447,9 +555,92 @@ void DesktopWidgets::OnDisplayChanged()
         monitor_ = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         Log(L"widgets: display missing; falling back to primary %p", monitor_);
     }
+    ApplyWantedCells();
     for (auto& wd : widgets_)
         Place(*wd, false);
     Restack();
+}
+
+void DesktopWidgets::OnDesktopMouseDown(LPARAM lp)
+{
+    if (!enabled_ || !doubleClickHide_ || widgets_.empty())
+        return;
+    // Any new press ends the watch a just-finished pair started.
+    if (autoHideWatch_) {
+        autoHideWatch_ = false;
+        KillTimer(host_, kDesktopClickTimer);
+    }
+    const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    const ULONGLONG now = GetTickCount64();
+    const int slackX = GetSystemMetrics(SM_CXDOUBLECLK) / 2, slackY = GetSystemMetrics(SM_CYDOUBLECLK) / 2;
+    // The second press may land on a tooltip or selection overlay the first
+    // one raised; the pair is the desktop's because the first press was.
+    const bool second = lastDesktopClickMs_ != 0 && now - lastDesktopClickMs_ <= GetDoubleClickTime() &&
+                        std::abs(pt.x - lastDesktopClickPt_.x) <= slackX && std::abs(pt.y - lastDesktopClickPt_.y) <= slackY;
+    if (!second) {
+        if (!AtDesktopSurface(pt)) {
+            lastDesktopClickMs_ = 0; // a window, not the desktop
+            return;
+        }
+        lastDesktopClickMs_ = now;
+        lastDesktopClickPt_ = pt;
+        // Before the second press can open anything: the watch compares the
+        // foreground after the pair with this one.
+        desktopClickForeground_ = GetForegroundWindow();
+        return;
+    }
+    lastDesktopClickMs_ = 0; // the next pair starts afresh
+    // Hide at once so the gesture follows the click. If the double-click was
+    // on an icon, the app it opens takes the foreground shortly after; the
+    // watch then puts the widgets back.
+    ToggleDesktopHidden();
+    if (desktopHidden_)
+        StartAutoHideWatch();
+}
+
+void DesktopWidgets::StartAutoHideWatch()
+{
+    autoHideWatch_ = true;
+    desktopClickDeadline_ = GetTickCount64() + kDesktopClickWatchMs;
+    SetTimer(host_, kDesktopClickTimer, kDesktopClickPollMs, nullptr);
+}
+
+void DesktopWidgets::FinishDesktopClick()
+{
+    if (!autoHideWatch_) {
+        KillTimer(host_, kDesktopClickTimer);
+        return;
+    }
+    const HWND fg = GetForegroundWindow();
+    if (fg && fg != desktopClickForeground_ && !IsDesktopSurface(fg) && !IsDesktopSurface(GetAncestor(fg, GA_ROOT))) {
+        autoHideWatch_ = false;
+        KillTimer(host_, kDesktopClickTimer);
+        if (desktopHidden_)
+            ToggleDesktopHidden(); // an icon was opened: bring the widgets back
+        std::wstring cls = WindowClassOf(fg);
+        Log(L"widgets: desktop double-click ignored (foreground %s)", cls.c_str());
+        return;
+    }
+    if (GetTickCount64() >= desktopClickDeadline_) {
+        autoHideWatch_ = false;
+        KillTimer(host_, kDesktopClickTimer);
+    }
+}
+
+void DesktopWidgets::ToggleDesktopHidden()
+{
+    desktopHidden_ = !desktopHidden_;
+    for (auto& w : widgets_) {
+        if (!w->surface)
+            continue;
+        if (desktopHidden_)
+            w->surface->Hide(false);
+        else
+            Place(*w, false);
+    }
+    if (!desktopHidden_)
+        Restack();
+    Log(L"widgets: desktop double-click -> %s", desktopHidden_ ? L"hidden" : L"shown");
 }
 
 void DesktopWidgets::BlinkCaret()
@@ -487,6 +678,7 @@ void DesktopWidgets::OnHostTimer(WPARAM timerId)
         Save();
         break;
     case kCaretTimer: BlinkCaret(); break;
+    case kDesktopClickTimer: FinishDesktopClick(); break;
     default: break;
     }
 }
@@ -545,6 +737,10 @@ LRESULT CALLBACK DesktopWidgets::HostProc(HWND h, UINT m, WPARAM w, LPARAM l)
         self->world_.bluetoothRead = self->bluetooth_->Read();
         self->InvalidateKind(WidgetKind::Bluetooth);
         return 0;
+    case WM_WIDGET_DESKTOP_CLICK:
+        if (w == WM_LBUTTONDOWN)
+            self->OnDesktopMouseDown(l);
+        return 0;
     case WM_TIMECHANGE:
         self->world_.city = LocalCity();
         self->lastMinute_ = -1;
@@ -559,6 +755,10 @@ void DesktopWidgets::Tick()
 {
     SYSTEMTIME t;
     GetLocalTime(&t);
+    // A layout read while the grid was smaller (logon with the Windows
+    // taskbar still up) moves back as soon as its saved cell fits.
+    if (std::ranges::any_of(widgets_, [](const auto& w) { return w->wantCol >= 0; }))
+        ApplyWantedCells();
     bool minute = t.wMinute != lastMinute_;
     lastMinute_ = t.wMinute;
     if ((minute || t.wSecond % 30 == 0) && onStatusRequest)

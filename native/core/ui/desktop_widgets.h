@@ -38,11 +38,16 @@ public:
     void SetStatus(const SystemStatus& status);
     void SetOnRight(bool onRight);
     void SetBarEdge(BarEdge edge);
+    // Atrium hides the system taskbar while it runs: its room is then part of
+    // the widgets' grid even before Explorer's work area catches up at logon.
+    void SetHideTaskbar(bool on);
     // Stage Manager's strip on that side (-1 left, +1 right, 0 none): the grid leaves it room (#255).
     void SetStageSide(int side);
     // The bar's monitor: the widgets live in its work area, where its capture gives them glass.
     void SetMonitor(HMONITOR monitor, bool refresh = false);
     void SetMaterial(WidgetMaterial material);
+    // A double-click on empty desktop puts every widget away (and brings them back); off, the mouse watcher is not installed.
+    void SetDoubleClickHide(bool on);
     // A language change: the weather's labels are fetched, so fetch them again and repaint.
     void ReloadLanguage();
     // Adds a widget in the first free place; false when there is no room.
@@ -88,11 +93,18 @@ private:
     bool FreeCellNear(float col, float row, WidgetSize size, const Widget* except, int& outCol, int& outRow) const;
     void Place(Widget& w, bool glide);
     void Glide();
+    void ApplyWantedCells();
     void PinSentinelBottom();
     void ParkTopmostFloor();
     void ScheduleRestackFollowup();
     void Restack();
     void OnDisplayChanged();
+    // A double-click on empty desktop hides every widget; another brings them back.
+    void OnDesktopMouseDown(LPARAM lp);
+    void FinishDesktopClick();
+    void StartAutoHideWatch();
+    void UpdateMouseWatcher();
+    void ToggleDesktopHidden();
     void LogRestackAnomaly(const WidgetStackPlan& plan, HWND fg, DWORD swpErr, bool transition, bool restoredVisibility);
     void Tick();
     bool IsOurs(HWND h) const;
@@ -152,6 +164,7 @@ private:
     HWND topmostFloor_ = nullptr; // dedicated invisible 0x0 topmost-band anchor
     HWINEVENTHOOK hook_ = nullptr, minHook_ = nullptr, showHook_ = nullptr, uncloakHook_ = nullptr;
     bool enabled_ = false;
+    bool hideTaskbar_ = false;
     bool onRight_ = false;
     int stageSide_ = 0;
     BarEdge barEdge_ = BarEdge::Bottom;
@@ -178,6 +191,18 @@ private:
     std::thread photoWorker_;
     bool restackPosted_ = false;
     bool wasShowDesktop_ = false;
+    // Empty-desktop double-click: the mouse watcher's token, the last valid
+    // click, and whether the widgets are hidden that way.
+    int mouseWatcherToken_ = 0;
+    ULONGLONG lastDesktopClickMs_ = 0;
+    POINT lastDesktopClickPt_{};
+    bool doubleClickHide_ = true;
+    // A hidden-by-double-click hides at once; an app taking the foreground
+    // shortly after means the double-click opened an icon, so it is undone.
+    bool autoHideWatch_ = false;
+    HWND desktopClickForeground_ = nullptr;
+    ULONGLONG desktopClickDeadline_ = 0;
+    bool desktopHidden_ = false;
     int restackFollowupStage_ = 0;
     ULONGLONG lastRestackLog_ = 0;
     std::wstring lastRestackSig_;

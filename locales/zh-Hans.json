@@ -1158,6 +1158,8 @@
   "Independent on each display": "在每个显示器上各自独立",
   "Only on the desktop display": "仅在桌面显示器上",
   "Place on outer display edges": "放置在屏幕外侧边缘",
-  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "多显示器横向拼接时，将卡片放在各屏幕不邻接其他屏幕的外侧边缘，而不是共享交界边。"
+  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "多显示器横向拼接时，将卡片放在各屏幕不邻接其他屏幕的外侧边缘，而不是共享交界边。",
+  "Double-click desktop to hide": "双击桌面隐藏",
+  "A double-click on empty desktop puts the widgets away; another brings them back.": "双击桌面空白处收起小组件，再双击恢复。"
  }
 }

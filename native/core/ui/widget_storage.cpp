@@ -259,7 +259,7 @@ RECT DesktopWidgets::WorkArea() const
         m = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         GetMonitorInfoW(m, &mi);
     }
-    RECT wa = mi.rcWork;
+    RECT wa = hideTaskbar_ ? mi.rcMonitor : mi.rcWork;
     const LONG room = LONG(std::lround(90 * PopupScale(wa)));
     switch (barEdge_) {
     case BarEdge::Top: wa.top = std::min(wa.bottom, wa.top + room); break;
@@ -342,11 +342,33 @@ bool DesktopWidgets::AddLoadedWidget(WidgetKind kind, WidgetSize size, int col, 
 {
     if (!WidgetSupports(kind, size))
         size = WidgetSize::Small;
+    const int savedCol = col, savedRow = row;
     if (!Fits(col, row, size, nullptr) && !FreeCellNear(float(col), float(row), size, nullptr, col, row))
         return false; // no room left on this screen
-    Create(kind, size, col, row).content = content;
+    Widget& w = Create(kind, size, col, row);
+    w.content = content;
+    if (col != savedCol || row != savedRow) {
+        // The grid was smaller when the layout was read (logon with the system
+        // taskbar still up). Keep the wanted cell and move back once it fits.
+        w.wantCol = savedCol;
+        w.wantRow = savedRow;
+        Log(L"widgets: %s saved at %d,%d does not fit yet; shown at %d,%d", NameOf(kind), savedCol, savedRow, col, row);
+    }
     return true;
 }
+
+void DesktopWidgets::ApplyWantedCells()
+{
+    for (auto& w : widgets_) {
+        if (w->wantCol < 0 || !Fits(w->wantCol, w->wantRow, w->size, w.get()))
+            continue; // the grid is still smaller, or that cell is taken
+        w->col = std::exchange(w->wantCol, -1);
+        w->row = std::exchange(w->wantRow, -1);
+        Place(*w, true);
+        Log(L"widgets: %s back to its saved %d,%d", NameOf(w->kind), w->col, w->row);
+    }
+}
+
 
 bool DesktopWidgets::LoadFromJson(const std::wstring& text)
 {
@@ -395,8 +417,21 @@ void DesktopWidgets::Load()
 void DesktopWidgets::Save() const
 {
     json::JsonArray list;
-    for (const auto& w : widgets_)
-        list.Append(SerializeWidget(w->kind, w->size, w->col, w->row, w->content));
+    // A cell another widget already holds cannot be the wanted one any more.
+    auto taken = [&](const Widget& self, int c, int r) {
+        return std::ranges::any_of(widgets_, [&](const auto& o) {
+            return o.get() != &self && c < o->col + WidgetCols(o->size) && o->col < c + WidgetCols(self.size) && r < o->row + WidgetRows(o->size) &&
+                   o->row < r + WidgetRows(self.size);
+        });
+    };
+    for (const auto& w : widgets_) {
+        int col = w->col, row = w->row;
+        if (w->wantCol >= 0 && !taken(*w, w->wantCol, w->wantRow)) {
+            col = w->wantCol;
+            row = w->wantRow;
+        }
+        list.Append(SerializeWidget(w->kind, w->size, col, row, w->content));
+    }
     for (const auto& s : unplaced_)
         if (json::JsonObject e{nullptr}; json::JsonObject::TryParse(s, e))
             list.Append(e);

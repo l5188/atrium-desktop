@@ -228,6 +228,7 @@ void DesktopWidgets::FinishDrag(Widget& w)
         w.col = c;
         w.row = rr;
     }
+    w.wantCol = w.wantRow = -1; // the drag is the new intent
     Place(w, true);
     Save();
     Restack();

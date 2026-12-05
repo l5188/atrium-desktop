@@ -141,6 +141,7 @@ struct Settings {
     bool bar = true;                 // the glass bar; off: Windows' own taskbar and banners stay in charge
     bool widgets = true;             // desktop widgets (their layout is widgets.json)
     bool widgetsOnRight = false;     // mirror the logical grid without rewriting widgets.json
+    bool widgetDoubleClickHide = true; // a double-click on empty desktop puts every widget away, another brings them back
     std::wstring widgetBackdrop = L"desktop"; // the widgets' glass: desktop (captured live, D38) | wallpaper (the files, least work)
     // Stage Manager (ui/stage_manager.h): the app in front on the stage, the others in a strip at the side.
     bool stageManager = false;

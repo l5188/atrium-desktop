@@ -130,6 +130,7 @@ internal sealed partial class BarSettings
     public bool Bar { get; set; } = true;              // the glass bar module (off: Windows' taskbar and banners)
     public bool Widgets { get; set; } = true;          // desktop widgets (their layout is the core's widgets.json)
     public bool WidgetsOnRight { get; set; }
+    public bool WidgetDoubleClickHide { get; set; } = true; // a double-click on empty desktop puts every widget away
     public string WidgetBackdrop { get; set; } = "desktop"; // desktop (captured live) | wallpaper (the files, least work)
     public bool StageManager { get; set; }             // the app in front on the stage, the others in a strip at the side
     public string StageDisplayMode { get; set; } = "desktop"; // desktop | all

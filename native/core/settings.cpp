@@ -121,6 +121,7 @@ void ReadModuleSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"bar", s.bar);
     flag(L"widgets", s.widgets);
     flag(L"widgetsOnRight", s.widgetsOnRight);
+    flag(L"widgetDoubleClickHide", s.widgetDoubleClickHide);
     flag(L"stageManager", s.stageManager);
     flag(L"stageOnRight", s.stageOnRight);
     flag(L"stageOuterEdge", s.stageOuterEdge);
@@ -425,6 +426,7 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"bar", s.bar);
     flag(L"widgets", s.widgets);
     flag(L"widgetsOnRight", s.widgetsOnRight);
+    flag(L"widgetDoubleClickHide", s.widgetDoubleClickHide);
     str(L"widgetBackdrop", s.widgetBackdrop);
     str(L"widgetMaterial", s.widgetMaterial);
     flag(L"stageManager", s.stageManager);

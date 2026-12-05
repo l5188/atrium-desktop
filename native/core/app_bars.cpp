@@ -120,6 +120,8 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     g_app.widgets->SetMaterial(s.widgetMaterial == L"dusk"  ? WidgetMaterial::Dusk :
                                s.widgetMaterial == L"color" ? WidgetMaterial::Color :
                                                               WidgetMaterial::Glass);
+    g_app.widgets->SetHideTaskbar(s.bar && s.hideTaskbar);
+    g_app.widgets->SetDoubleClickHide(s.widgetDoubleClickHide);
     g_app.widgets->SetEnabled(s.widgets);
     g_app.widgetsOn = s.widgets;
 

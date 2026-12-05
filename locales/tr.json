@@ -1156,6 +1156,8 @@
   "Independent on each display": "Her ekranda bağımsız",
   "Only on the desktop display": "Yalnızca masaüstü ekranında",
   "Place on outer display edges": "Ekranların dış kenarlarına yerleştir",
-  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "Birden fazla yan yana ekranda kartları ortak kenar yerine her ekranın dış kenarında tutar."
+  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "Birden fazla yan yana ekranda kartları ortak kenar yerine her ekranın dış kenarında tutar.",
+  "Double-click desktop to hide": "Masaüstüne çift tıklayınca gizle",
+  "A double-click on empty desktop puts the widgets away; another brings them back.": "Boş masaüstüne çift tıklama araç takımlarını gizler, bir kez daha çift tıklama geri getirir."
  }
 }

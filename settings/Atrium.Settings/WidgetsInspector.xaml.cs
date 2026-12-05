@@ -39,6 +39,7 @@ public sealed partial class WidgetsInspector : UserControl
     internal void Load(BarSettings s)
     {
         WidgetsSwitch.IsOn = s.Widgets;
+        DoubleClickSwitch.IsOn = s.WidgetDoubleClickHide;
         (s.WidgetsOnRight ? WidgetsRight : WidgetsLeft).IsChecked = true;
         (s.WidgetBackdrop == "wallpaper" ? BackdropWallpaper : BackdropDesktop).IsChecked = true;
         (s.WidgetMaterial switch { "dusk" => MaterialDusk, "color" => MaterialColor, _ => MaterialGlass }).IsChecked = true;
@@ -49,6 +50,15 @@ public sealed partial class WidgetsInspector : UserControl
         if (_settings != null && _isLoading?.Invoke() == false)
             _settings().Widgets = WidgetsSwitch.IsOn;
         _onWidgetsToggled?.Invoke();
+    }
+
+    private void OnDoubleClickToggled(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading?.Invoke() != false || _settings == null) return;
+        var s = _settings();
+        if (s.WidgetDoubleClickHide == DoubleClickSwitch.IsOn) return;
+        s.WidgetDoubleClickHide = DoubleClickSwitch.IsOn;
+        _onChanged?.Invoke();
     }
 
     private void OnWidgetAlignmentChecked(object sender, RoutedEventArgs e)

@@ -12,6 +12,9 @@ struct DesktopWidgets::Widget {
     WidgetKind kind = WidgetKind::Clock;
     WidgetSize size = WidgetSize::Small;
     int col = 0, row = 0, downCol = 0;
+    // The saved cell this widget could not take at load time because the grid
+    // was smaller (the system taskbar still up at logon); retried as it grows.
+    int wantCol = -1, wantRow = -1;
     std::unique_ptr<Surface> surface;
     bool down = false, dragging = false;
     bool hover = false;    // the mouse is over it: the resize grip shows
@@ -34,8 +37,11 @@ namespace widget_detail {
 inline constexpr float kMargin = 24;
 inline constexpr float kGrip = 30; // DIP: the corner that resizes a widget when dragged
 inline constexpr double kGlideMs = 240;
-inline constexpr UINT_PTR kTickTimer = 1, kGlideTimer = 3, kSafetyTimer = 4, kCaretTimer = 5, kSaveTimer = 6, kRestackFollowupTimer = 7;
+inline constexpr UINT_PTR kTickTimer = 1, kGlideTimer = 3, kSafetyTimer = 4, kCaretTimer = 5, kSaveTimer = 6, kRestackFollowupTimer = 7,
+                           kDesktopClickTimer = 8;
 inline constexpr UINT kCaretMs = 530, kSaveMs = 800;
+inline constexpr UINT kDesktopClickPollMs = 60;   // while watching a just-hidden desktop double-click
+inline constexpr UINT kDesktopClickWatchMs = 400; // an icon-opened app takes the foreground within this
 inline constexpr UINT kSafetyNormalMs = 3000, kSafetyShowDesktopMs = 250, kFollowupFirstMs = 40, kFollowupSecondMs = 140;
 inline constexpr ULONGLONG kPhotoMs = 10 * 60 * 1000; // a new photo every ten minutes
 inline constexpr size_t kMaxNoteText = 8192, kMaxReminderText = 512;
@@ -45,6 +51,7 @@ inline constexpr UINT WM_WIDGET_RESTACK = WM_APP + 2;   // a burst of window eve
 inline constexpr UINT WM_WIDGET_PHOTO = WM_APP + 3;     // lParam PhotoRead*: a photo was read
 inline constexpr UINT WM_WIDGET_WEATHER = WM_APP + 4;   // a new forecast (WeatherSource::Latest)
 inline constexpr UINT WM_WIDGET_BLUETOOTH = WM_APP + 5; // the Bluetooth batteries changed (BluetoothBatteries::Latest)
+inline constexpr UINT WM_WIDGET_DESKTOP_CLICK = WM_APP + 6; // a left button went down anywhere (KeyboardHook's mouse watcher)
 
 struct PhotoRead {
     void* widget;

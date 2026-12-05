@@ -10,6 +10,9 @@
             <TextBlock Text="Desktop" Style="{StaticResource SectionStyle}" />
             <local:ToggleTile x:Name="WidgetsSwitch" Title="Desktop Widgets" SwitchName="Desktop Widgets" Toggled="OnWidgetsToggled"
                               Flat="True" Note="Drag to move, drag the lower corner to resize, right-click to remove." />
+            <local:ToggleTile x:Name="DoubleClickSwitch" Title="Double-click desktop to hide" SwitchName="Double-click desktop to hide"
+                              Toggled="OnDoubleClickToggled" Flat="True"
+                              Note="A double-click on empty desktop puts the widgets away; another brings them back." />
             <StackPanel Style="{StaticResource FlatRowStyle}">
                 <TextBlock Text="Align to the edge" Style="{StaticResource RowTitleStyle}" />
                 <local:SegmentTrack>
