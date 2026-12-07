@@ -8,6 +8,7 @@
 #include "shell/keyboard_hook.h"
 #include "../posted.h"
 
+#include <oleacc.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -79,6 +80,80 @@ bool IsDesktopSurface(HWND w)
 bool AtDesktopSurface(POINT pt)
 {
     return IsDesktopSurface(WindowFromPoint(pt));
+}
+
+// The shell's own icon list, also when an icon manager draws above it.
+HWND ShellDesktopList()
+{
+    auto listOf = [](HWND def) { return def ? FindWindowExW(def, nullptr, L"SysListView32", nullptr) : nullptr; };
+    HWND progman = FindWindowW(L"Progman", nullptr);
+    if (HWND def = progman ? FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr) : nullptr)
+        if (HWND list = listOf(def))
+            return list;
+    for (HWND w = FindWindowExW(nullptr, nullptr, L"WorkerW", nullptr); w; w = FindWindowExW(nullptr, w, L"WorkerW", nullptr))
+        if (HWND def = FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr))
+            if (HWND list = listOf(def))
+                return list;
+    return nullptr;
+}
+
+enum class DesktopClick { Empty, Icon, Unknown };
+
+// What the desktop has under the point: an icon's cell (the shell's list view
+// answers for the icon, whatever layer draws it) or the wallpaper.
+DesktopClick DesktopHitAt(POINT pt)
+{
+    HWND list = ShellDesktopList();
+    if (!list)
+        return DesktopClick::Unknown;
+    // With the desktop icons hidden the list view is hidden too; its items
+    // keep their cells, but nothing is drawn there.
+    if (!IsWindowVisible(list))
+        return DesktopClick::Empty;
+    IAccessible* acc = nullptr;
+    if (FAILED(AccessibleObjectFromWindow(list, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible, reinterpret_cast<void**>(&acc))) || !acc)
+        return DesktopClick::Unknown;
+    VARIANT child;
+    VariantInit(&child);
+    const HRESULT hr = acc->accHitTest(pt.x, pt.y, &child);
+    const bool icon = SUCCEEDED(hr) && ((child.vt == VT_I4 && child.lVal > 0) || child.vt == VT_DISPATCH);
+    VariantClear(&child);
+    acc->Release();
+    return icon ? DesktopClick::Icon : DesktopClick::Empty;
+}
+
+// Visible top-level windows that can be an app opening: no shell surfaces,
+// no tooltips, no tool windows, nothing of Atrium's own.
+bool IsAppWindow(HWND h)
+{
+    if (!h || !IsWindowVisible(h))
+        return false;
+    wchar_t cls[64]{};
+    if (!GetClassNameW(h, cls, int(std::size(cls))))
+        return false;
+    if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"SHELLDLL_DefView") == 0 ||
+        wcscmp(cls, L"SysListView32") == 0 || wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+        wcscmp(cls, L"tooltips_class32") == 0 || wcscmp(cls, L"#32768") == 0)
+        return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid == GetCurrentProcessId())
+        return false;
+    return (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) == 0;
+}
+
+BOOL CALLBACK CollectAppWindow(HWND h, LPARAM lp)
+{
+    if (IsAppWindow(h))
+        reinterpret_cast<std::vector<HWND>*>(lp)->push_back(h);
+    return TRUE;
+}
+
+std::vector<HWND> AppWindows()
+{
+    std::vector<HWND> windows;
+    EnumWindows(CollectAppWindow, reinterpret_cast<LPARAM>(&windows));
+    return windows;
 }
 
 } // namespace
@@ -565,8 +640,13 @@ void DesktopWidgets::OnDesktopMouseDown(LPARAM lp)
 {
     if (!enabled_ || !doubleClickHide_ || widgets_.empty())
         return;
-    // Any new press ends the watch a just-finished pair started.
+    // Any new press ends the watch a just-finished pair started; an app that
+    // arrived in the meantime still gets the widgets back first.
     if (autoHideWatch_) {
+        if (AppTookForeground()) {
+            UndoAutoHide(); // the widgets are back; this press restores, not toggles
+            return;
+        }
         autoHideWatch_ = false;
         KillTimer(host_, kDesktopClickTimer);
     }
@@ -590,19 +670,45 @@ void DesktopWidgets::OnDesktopMouseDown(LPARAM lp)
         return;
     }
     lastDesktopClickMs_ = 0; // the next pair starts afresh
-    // Hide at once so the gesture follows the click. If the double-click was
-    // on an icon, the app it opens takes the foreground shortly after; the
-    // watch then puts the widgets back.
+    // The shell's icon list tells an icon's cell from the wallpaper at once;
+    // only when it cannot answer does the app-foreground watch decide.
+    const DesktopClick click = DesktopHitAt(pt);
+    if (click == DesktopClick::Icon)
+        return;
     ToggleDesktopHidden();
-    if (desktopHidden_)
+    if (click == DesktopClick::Unknown && desktopHidden_)
         StartAutoHideWatch();
 }
 
 void DesktopWidgets::StartAutoHideWatch()
 {
     autoHideWatch_ = true;
+    autoHideWindows_ = AppWindows();
     desktopClickDeadline_ = GetTickCount64() + kDesktopClickWatchMs;
     SetTimer(host_, kDesktopClickTimer, kDesktopClickPollMs, nullptr);
+}
+
+bool DesktopWidgets::AppTookForeground() const
+{
+    const HWND fg = GetForegroundWindow();
+    if (fg && fg != desktopClickForeground_ && !IsDesktopSurface(fg) && !IsDesktopSurface(GetAncestor(fg, GA_ROOT)))
+        return true;
+    // A slow app can put its window up before it takes the foreground (or
+    // without doing so): a new visible app window is the same evidence.
+    for (HWND h : AppWindows())
+        if (std::ranges::find(autoHideWindows_, h) == autoHideWindows_.end())
+            return true;
+    return false;
+}
+
+void DesktopWidgets::UndoAutoHide()
+{
+    autoHideWatch_ = false;
+    KillTimer(host_, kDesktopClickTimer);
+    if (desktopHidden_)
+        ToggleDesktopHidden(); // an icon was opened: bring the widgets back
+    const HWND fg = GetForegroundWindow();
+    Log(L"widgets: desktop double-click ignored (foreground %s)", fg ? WindowClassOf(fg).c_str() : L"(none)");
 }
 
 void DesktopWidgets::FinishDesktopClick()
@@ -611,14 +717,8 @@ void DesktopWidgets::FinishDesktopClick()
         KillTimer(host_, kDesktopClickTimer);
         return;
     }
-    const HWND fg = GetForegroundWindow();
-    if (fg && fg != desktopClickForeground_ && !IsDesktopSurface(fg) && !IsDesktopSurface(GetAncestor(fg, GA_ROOT))) {
-        autoHideWatch_ = false;
-        KillTimer(host_, kDesktopClickTimer);
-        if (desktopHidden_)
-            ToggleDesktopHidden(); // an icon was opened: bring the widgets back
-        std::wstring cls = WindowClassOf(fg);
-        Log(L"widgets: desktop double-click ignored (foreground %s)", cls.c_str());
+    if (AppTookForeground()) {
+        UndoAutoHide();
         return;
     }
     if (GetTickCount64() >= desktopClickDeadline_) {

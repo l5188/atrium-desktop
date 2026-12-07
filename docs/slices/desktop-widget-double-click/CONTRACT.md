@@ -10,17 +10,17 @@
    - 双击成立后清零，避免第三次点击再次触发。
    - 任何新的左键按下都取消上一次尚未完成的判定。
 
-## 空白与图标的区分（立即隐藏 + 400ms 撤回）
+## 空白与图标的区分
 
-桌面图标管理器（Coodesker）整层自绘，没有可查询的逐点命中；系统 ListView 的图标位置也无法跨进程可靠读取。为了让手势跟手：
+桌面图标管理器（Coodesker）整层自绘，但系统自己的桌面 ListView 仍保有全部图标的位置。双击成立时，直接问它：
 
-1. 双击成立后**立即**切换显隐。
-2. 如果这次是“隐藏”，同时启动一个 400ms 的观察：第一次按下前记录 `GetForegroundWindow()`，之后每 60ms 检查一次。
-   - 前台变成非桌面表面的窗口 → 说明双击的是图标、应用已打开 → 立即恢复显示，日志 `widgets: desktop double-click ignored (foreground <class>)`。
-   - 400ms 内没有变化 → 保持隐藏。
-3. 观察期间的任何新左键按下取消观察。
+1. 找到 `Progman/WorkerW → SHELLDLL_DefView → SysListView32`。
+2. ListView 不可见（桌面图标被隐藏）→ 视为空白。
+3. `AccessibleObjectFromWindow(OBJID_CLIENT, IID_IAccessible)` 后 `accHitTest(x, y)` 返回子项（`VT_I4 > 0` 或 `VT_DISPATCH`）→ 图标；`CHILDID_SELF` → 空白。
+4. 图标 → 不切换；空白 → 立即切换。
+5. 取不到 ListView 或 hit test 失败（`Unknown`）→ 立即切换，并启用旧的 2 秒观察：应用抢到前台或出现新的应用窗口就撤回。
 
-已知限制：应用在 400ms 内没有抢到前台（很慢的冷启动、或打开到后台）时，组件会保持隐藏；双击空白后恰好有其它窗口抢前台则会被撤回。
+已知限制：Coodesker 自绘的图标位置若与系统 ListView 不一致，会按系统位置判断；图标被隐藏时一律按空白处理。
 
 ## 显隐
 

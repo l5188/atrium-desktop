@@ -40,8 +40,8 @@ inline constexpr double kGlideMs = 240;
 inline constexpr UINT_PTR kTickTimer = 1, kGlideTimer = 3, kSafetyTimer = 4, kCaretTimer = 5, kSaveTimer = 6, kRestackFollowupTimer = 7,
                            kDesktopClickTimer = 8;
 inline constexpr UINT kCaretMs = 530, kSaveMs = 800;
-inline constexpr UINT kDesktopClickPollMs = 60;   // while watching a just-hidden desktop double-click
-inline constexpr UINT kDesktopClickWatchMs = 400; // an icon-opened app takes the foreground within this
+inline constexpr UINT kDesktopClickPollMs = 100;  // while watching a just-hidden desktop double-click
+inline constexpr UINT kDesktopClickWatchMs = 2000; // an icon-opened app takes the foreground within this
 inline constexpr UINT kSafetyNormalMs = 3000, kSafetyShowDesktopMs = 250, kFollowupFirstMs = 40, kFollowupSecondMs = 140;
 inline constexpr ULONGLONG kPhotoMs = 10 * 60 * 1000; // a new photo every ten minutes
 inline constexpr size_t kMaxNoteText = 8192, kMaxReminderText = 512;

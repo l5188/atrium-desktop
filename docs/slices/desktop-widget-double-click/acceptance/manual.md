@@ -29,7 +29,7 @@ native/build/local/tests/atrium_unit_tests.exe
 ## A4 图标不触发
 
 1. 双击桌面上的应用图标（如“此电脑”）。
-   期望：应用照常打开；小组件可能瞬间隐藏，但在应用抢到前台后自动恢复；日志 `widgets: desktop double-click ignored (foreground CabinetWClass)`。
+   期望：应用照常打开，小组件完全不动，日志没有 `desktop double-click` 记录。
 
 ## A5 Coodesker 桌面层
 

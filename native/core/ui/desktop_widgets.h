@@ -103,6 +103,8 @@ private:
     void OnDesktopMouseDown(LPARAM lp);
     void FinishDesktopClick();
     void StartAutoHideWatch();
+    bool AppTookForeground() const;
+    void UndoAutoHide();
     void UpdateMouseWatcher();
     void ToggleDesktopHidden();
     void LogRestackAnomaly(const WidgetStackPlan& plan, HWND fg, DWORD swpErr, bool transition, bool restoredVisibility);
@@ -201,6 +203,7 @@ private:
     // shortly after means the double-click opened an icon, so it is undone.
     bool autoHideWatch_ = false;
     HWND desktopClickForeground_ = nullptr;
+    std::vector<HWND> autoHideWindows_; // visible app windows before the double-click
     ULONGLONG desktopClickDeadline_ = 0;
     bool desktopHidden_ = false;
     int restackFollowupStage_ = 0;
